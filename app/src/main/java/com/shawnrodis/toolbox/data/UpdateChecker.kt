@@ -141,7 +141,8 @@ data class UpdateUiState(
     val downloading: Boolean = false,
     val downloadPercent: Int = -1,       // -1 = indeterminate
     val downloadError: String? = null,
-    val readyFile: File? = null
+    val readyFile: File? = null,
+    val note: String? = null            // reinstall progress note
 )
 
 class UpdateManager private constructor(
@@ -200,6 +201,43 @@ class UpdateManager private constructor(
             hydrate()
             check(manual = true)
         }
+    }
+
+    /**
+     * Reinstall / patch from Settings: fetch the latest release and
+     * download its APK even when it is the same version — the repair
+     * path for a broken install. A newer release simply updates; an
+     * older one is refused so a reinstall can never downgrade.
+     * Returns the verified APK file for the installer, or null (with
+     * [UpdateUiState.error]/[UpdateUiState.downloadError] set).
+     */
+    suspend fun reinstallNow(): File? {
+        hydrate()
+        check(manual = true)
+        val st = _state.value
+        val latest = st.latestVersion
+        if (latest.isNullOrBlank()) return null // failure already reported
+        val current = currentVersion()
+        if (compareVersions(latest, current) < 0) {
+            _state.update {
+                it.copy(
+                    note = null,
+                    error = "Latest release is v$latest, older than your v$current — " +
+                        "reinstall skipped so it cannot downgrade you."
+                )
+            }
+            return null
+        }
+        _state.update {
+            it.copy(
+                note = if (compareVersions(latest, current) > 0) {
+                    "Installing v$latest (you have v$current)…"
+                } else {
+                    "Reinstalling v$latest over this copy…"
+                }
+            )
+        }
+        return downloadUpdate()
     }
 
     private suspend fun check(manual: Boolean) {

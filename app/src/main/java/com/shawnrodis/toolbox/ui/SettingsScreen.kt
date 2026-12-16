@@ -1050,6 +1050,7 @@ private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
             when {
                 state.checking -> "Checking for updates…"
                 state.error != null -> state.error!!
+                state.note != null -> state.note!!
                 updateAvailable -> "Update available: v$latest"
                 latest != null -> "You're up to date"
                 else -> "Not checked yet"
@@ -1058,42 +1059,51 @@ private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
             fontWeight = if (updateAvailable) FontWeight.Bold else FontWeight.Normal,
             color = if (updateAvailable) palette.main else palette.subtle
         )
+        // Shared install flow for Download & install and
+        // Reinstall / patch: permission gate, download, hand the
+        // verified APK to the system installer.
+        val installFlow: (suspend () -> java.io.File?) -> Unit = { download ->
+            if (!updates.canInstall()) {
+                toast(
+                    context,
+                    "Allow Toolbox to install updates, then tap the button again."
+                )
+                try {
+                    context.startActivity(updates.unknownSourcesIntent())
+                } catch (e: Exception) {
+                    toast(context, "Open Android Settings → Apps → Toolbox → Install unknown apps.")
+                }
+            } else {
+                scope.launch {
+                    val file = download()
+                    if (file != null) {
+                        try {
+                            context.startActivity(updates.installIntent(file))
+                        } catch (e: Exception) {
+                            toast(context, "Couldn't open the installer.")
+                        }
+                    }
+                }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SettingsPillButton(
                 palette,
                 text = if (state.checking) "Checking…" else "Check for updates",
-                enabled = !state.checking
+                enabled = !state.checking && !state.downloading
             ) { updates.checkNow() }
+            SettingsPillButton(
+                palette,
+                text = "Reinstall / patch",
+                enabled = !state.checking && !state.downloading
+            ) { installFlow { updates.reinstallNow() } }
             if (updateAvailable && state.apkUrl != null) {
                 SettingsPillButton(
                     palette,
                     text = if (state.downloading) "Downloading…" else "Download & install",
                     accent = true,
                     enabled = !state.downloading
-                ) {
-                    if (!updates.canInstall()) {
-                        toast(
-                            context,
-                            "Allow Toolbox to install updates, then tap Download & install again."
-                        )
-                        try {
-                            context.startActivity(updates.unknownSourcesIntent())
-                        } catch (e: Exception) {
-                            toast(context, "Open Android Settings → Apps → Toolbox → Install unknown apps.")
-                        }
-                    } else {
-                        scope.launch {
-                            val file = updates.downloadUpdate()
-                            if (file != null) {
-                                try {
-                                    context.startActivity(updates.installIntent(file))
-                                } catch (e: Exception) {
-                                    toast(context, "Couldn't open the installer.")
-                                }
-                            }
-                        }
-                    }
-                }
+                ) { installFlow { updates.downloadUpdate() } }
             }
         }
         if (state.downloading) {
@@ -1119,7 +1129,10 @@ private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
         SettingsHint(
             palette,
             "The check is a single request to GitHub asking for the latest release — " +
-                "nothing about you or your data is sent."
+                "nothing about you or your data is sent. Reinstall / patch downloads " +
+                "the latest release and installs it over this copy, even when it is " +
+                "the same version — use it to repair a broken install; it will not " +
+                "downgrade you to an older release."
         )
     }
 }
