@@ -26,8 +26,10 @@ import java.net.URL
  * Source of truth for "latest": the public GitHub Releases API of the
  * app's own repo — one unauthenticated GET per check, no identifiers
  * sent beyond the ordinary HTTP request. Checks run automatically on
- * launch, throttled to one attempt per 24 h, and manually any time
- * from Settings → App updates. Auto-check failures are silent; manual
+ * every launch (v1.3.19, per Shawn: every app checks for updates
+ * upon opening — the old once-per-24 h throttle is gone), and
+ * manually any time from Settings → App updates. Auto-check
+ * failures are silent; manual
  * failures are reported on the Settings card.
  *
  * Bookkeeping is device-local DataStore (the toolbox_update_* keys
@@ -183,14 +185,12 @@ class UpdateManager private constructor(
         hydrated = true
     }
 
-    /** Launch check: throttled to one attempt per 24 h; failures silent. */
+    /** Launch check: every opening, no throttle; failures silent. */
     fun autoCheck() {
         scope.launch {
             runCatching {
                 hydrate()
-                val last = store.snapshot(listOf(UPDATE_LAST_CHECK_KEY))[UPDATE_LAST_CHECK_KEY]
-                    ?.toLongOrNull() ?: 0L
-                if (shouldAutoCheck(last, System.currentTimeMillis())) check(manual = false)
+                check(manual = false)
             }
         }
     }

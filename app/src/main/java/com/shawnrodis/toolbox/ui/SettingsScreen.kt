@@ -761,7 +761,7 @@ fun SettingsScreen(store: AppStore, onBack: () -> Unit, onCaptureAllTabs: (() ->
         // v1.0.5: version footer parity with the web editions.
         // v1.2.1: "by Shawn Rodis" moved here from the home header.
         Text(
-            "Toolbox · Android Edition · Version 1.3.18 · by Shawn Rodis",
+            "Toolbox · Android Edition · Version 1.3.19 · by Shawn Rodis",
             fontSize = 11.sp,
             color = palette.subtle,
             textAlign = TextAlign.Center,
@@ -1048,7 +1048,7 @@ private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
     SettingsCard(palette) {
         SettingsCardHeader(
             palette, Icons.Filled.SystemUpdateAlt, "App Updates",
-            "Current version v$current · checks GitHub once a day"
+            "Current version v$current · checks GitHub every time it opens"
         )
         Text(
             when {
