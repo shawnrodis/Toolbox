@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DesktopWindows
@@ -380,7 +381,7 @@ private fun SettingsHint(palette: SettingsPalette, text: String) {
 }
 
 @Composable
-fun SettingsScreen(store: AppStore, onBack: () -> Unit) {
+fun SettingsScreen(store: AppStore, onBack: () -> Unit, onCaptureAllTabs: (() -> Unit)? = null) {
     val settings by store.settings.collectAsState(initial = AppSettings())
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -752,12 +753,15 @@ fun SettingsScreen(store: AppStore, onBack: () -> Unit) {
 
             // ---- App updates (v1.2.0) -----------------------------------
             AppUpdatesCard(store, palette)
+
+            // ---- Screenshots (v1.3.18) ----------------------------------
+            ScreenshotsCard(palette, onCaptureAllTabs)
         }
 
         // v1.0.5: version footer parity with the web editions.
         // v1.2.1: "by Shawn Rodis" moved here from the home header.
         Text(
-            "Toolbox · Android Edition · Version 1.3.16 · by Shawn Rodis",
+            "Toolbox · Android Edition · Version 1.3.18 · by Shawn Rodis",
             fontSize = 11.sp,
             color = palette.subtle,
             textAlign = TextAlign.Center,
@@ -1133,6 +1137,44 @@ private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
                 "the latest release and installs it over this copy, even when it is " +
                 "the same version — use it to repair a broken install; it will not " +
                 "downgrade you to an older release."
+        )
+    }
+}
+
+/**
+ * "Screenshots" card (v1.3.18): Capture all tabs walks every screen
+ * and saves one PNG per screen to Downloads — for updating the
+ * GitHub pictures. The tour itself lives in Screenshots.kt and is
+ * driven by the shell (it needs the NavController); in Desktop Mode
+ * there is no shell navigation, so the button explains itself.
+ */
+@Composable
+private fun ScreenshotsCard(palette: SettingsPalette, onCaptureAllTabs: (() -> Unit)?) {
+    val running = ScreenshotTour.running.value
+    val status = ScreenshotTour.status.value
+    SettingsCard(palette) {
+        SettingsCardHeader(
+            palette, Icons.Filled.CameraAlt, "Screenshots",
+            "Save a picture of every tab — for the GitHub pictures"
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsPillButton(
+                palette,
+                text = if (running) "Capturing…" else "Capture all tabs",
+                enabled = !running && onCaptureAllTabs != null
+            ) { onCaptureAllTabs?.invoke() }
+        }
+        if (status.isNotEmpty()) {
+            Text(status, fontSize = 10.sp, color = palette.subtle)
+        }
+        SettingsHint(
+            palette,
+            if (onCaptureAllTabs == null)
+                "Open Settings from the bottom bar (not Desktop Mode) to capture."
+            else
+                "Each screen is saved to your Downloads folder as toolbox-home.png, " +
+                    "toolbox-settings.png and so on, replacing the previous set. " +
+                    "Screens are captured as shown on this display."
         )
     }
 }

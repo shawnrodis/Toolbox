@@ -72,6 +72,7 @@ import com.shawnrodis.toolbox.ui.HomeScreen
 import com.shawnrodis.toolbox.ui.InAppToastHost
 import com.shawnrodis.toolbox.ui.LocalInDesktopWindow
 import com.shawnrodis.toolbox.ui.QuickSwitcherSheet
+import com.shawnrodis.toolbox.ui.ScreenshotTour
 import com.shawnrodis.toolbox.ui.SettingsScreen
 import com.shawnrodis.toolbox.ui.theme.ToolboxNativeTheme
 
@@ -316,7 +317,16 @@ fun ToolboxApp(store: AppStore, settings: AppSettings) {
             composable(Routes.SKYTRACK) { FlightTrackerScreen(store) { navController.popBackStack() } }
             composable(Routes.PDFTOOLS) { PdfToolsScreen(store) { navController.popBackStack() } }
             composable(Routes.SQUAREPIC) { SquarePicScreen(store) { navController.popBackStack() } }
-            composable(Routes.SETTINGS) { SettingsScreen(store) { navController.popBackStack() } }
+            composable(Routes.SETTINGS) {
+                SettingsScreen(store, { navController.popBackStack() }) {
+                    val activity = context as? android.app.Activity
+                    if (activity != null) {
+                        scope.launch {
+                            ScreenshotTour.captureAllTabs(activity, navController)
+                        }
+                    }
+                }
+            }
         }
         }
         }
