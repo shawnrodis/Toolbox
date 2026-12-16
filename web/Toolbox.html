@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<!-- Toolbox (Shawn Rodis) — Web Edition v1.3.19 -->
+<!-- Toolbox (Shawn Rodis) — Web Edition v1.3.20 -->
 <html lang="en" id="html-root" class="h-full w-full dark black selection:bg-indigo-500 selection:text-white overflow-x-hidden" data-accent="indigo">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>Toolbox (Shawn Rodis)</title>
-    <meta name="version" content="1.3.19">
+    <meta name="version" content="1.3.20">
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- FontAwesome Icons -->
@@ -1806,7 +1806,7 @@
                             </div>
                             <div>
                                 <h3 class="font-bold text-xs text-slate-900 dark:text-white">App Updates</h3>
-                                <p class="text-[10px] text-slate-400">This file is <span id="update-current">v1.3.19</span> · Toolbox checks GitHub every time it opens for new versions — the check sends nothing but the request itself</p>
+                                <p class="text-[10px] text-slate-400">This file is <span id="update-current">v1.3.20</span> · Toolbox checks GitHub every time it opens for new versions — the check sends nothing but the request itself</p>
                             </div>
                         </div>
                         <div class="flex items-center gap-2 flex-wrap">
@@ -1818,7 +1818,7 @@
                         <p class="text-[10px] text-slate-400">Downloading gives you the new Toolbox file — open it once it's saved; your saved data stays in this browser. Reinstall / patch downloads the latest release even when it is the same version — use it to repair a broken copy; it will not downgrade you to an older release.</p>
                     </div>
 
-                    <!-- v1.3.18: Screenshots (capture every tab for the GitHub pictures) -->
+                    <!-- v1.3.18: Screenshots (capture every tab) -->
                     <div class="p-3 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl space-y-2">
                         <div class="flex items-center space-x-3">
                             <div class="p-2 bg-slate-200 dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 rounded-lg">
@@ -1826,7 +1826,7 @@
                             </div>
                             <div>
                                 <h3 class="font-bold text-xs text-slate-900 dark:text-white">Screenshots</h3>
-                                <p class="text-[10px] text-slate-400">Save a picture of every tab — made for updating the GitHub pictures</p>
+                                <p class="text-[10px] text-slate-400">Save a picture of every tab to Downloads</p>
                             </div>
                         </div>
                         <div class="flex items-center gap-2 flex-wrap">
@@ -1837,7 +1837,7 @@
                     </div>
                 </div>
             </div>
-            <div class="text-center text-[11px] text-slate-400 dark:text-zinc-500 pb-2">Toolbox · Web Edition · Version 1.3.19 · by Shawn Rodis</div>
+            <div class="text-center text-[11px] text-slate-400 dark:text-zinc-500 pb-2">Toolbox · Web Edition · Version 1.3.20 · by Shawn Rodis</div>
         </section>
 
 <section id="tab-skytrack" class="tab-content space-y-4 hidden relative">
@@ -5567,7 +5567,7 @@
 
         // v1.3.18: Settings > Screenshots > Capture all tabs. Walks
         // every tab, lets it settle, and downloads one JPG per tab
-        // with a stable name (no timestamp) for the GitHub pictures.
+        // with a stable name (no timestamp).
         // Ends back in Settings, where it started.
         let __capturingAllTabs = false;
         async function captureAllTabs() {

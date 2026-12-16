@@ -25,8 +25,8 @@ import kotlinx.coroutines.withContext
  * v1.3.18: Settings > Screenshots > Capture all tabs — walks every
  * screen, lets it settle, and saves one PNG per screen to the
  * Downloads folder with a stable name (toolbox-home.png,
- * toolbox-settings.png, …), overwritten each run. Made for updating
- * the GitHub pictures, mirroring File Namer AI's capture feature.
+ * toolbox-settings.png, …), overwritten each run,
+ * mirroring File Namer AI's capture feature.
  * Viewport only: a screen taller than the display is captured as
  * shown, not scroll-stepped. Ends back in Settings.
  */

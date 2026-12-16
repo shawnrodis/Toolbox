@@ -761,7 +761,7 @@ fun SettingsScreen(store: AppStore, onBack: () -> Unit, onCaptureAllTabs: (() ->
         // v1.0.5: version footer parity with the web editions.
         // v1.2.1: "by Shawn Rodis" moved here from the home header.
         Text(
-            "Toolbox · Android Edition · Version 1.3.19 · by Shawn Rodis",
+            "Toolbox · Android Edition · Version 1.3.20 · by Shawn Rodis",
             fontSize = 11.sp,
             color = palette.subtle,
             textAlign = TextAlign.Center,
@@ -1144,7 +1144,7 @@ private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
 /**
  * "Screenshots" card (v1.3.18): Capture all tabs walks every screen
  * and saves one PNG per screen to Downloads — for updating the
- * GitHub pictures. The tour itself lives in Screenshots.kt and is
+ * Downloads. The tour itself lives in Screenshots.kt and is
  * driven by the shell (it needs the NavController); in Desktop Mode
  * there is no shell navigation, so the button explains itself.
  */
@@ -1155,7 +1155,7 @@ private fun ScreenshotsCard(palette: SettingsPalette, onCaptureAllTabs: (() -> U
     SettingsCard(palette) {
         SettingsCardHeader(
             palette, Icons.Filled.CameraAlt, "Screenshots",
-            "Save a picture of every tab — for the GitHub pictures"
+            "Save a picture of every tab to Downloads"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SettingsPillButton(
