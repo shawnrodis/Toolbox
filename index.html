@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<!-- Toolbox (Shawn Rodis) — Web Edition v1.3.17 -->
+<!-- Toolbox (Shawn Rodis) — Web Edition v1.3.18 -->
 <html lang="en" id="html-root" class="h-full w-full dark black selection:bg-indigo-500 selection:text-white overflow-x-hidden" data-accent="indigo">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>Toolbox (Shawn Rodis)</title>
-    <meta name="version" content="1.3.17">
+    <meta name="version" content="1.3.18">
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- FontAwesome Icons -->
@@ -1806,7 +1806,7 @@
                             </div>
                             <div>
                                 <h3 class="font-bold text-xs text-slate-900 dark:text-white">App Updates</h3>
-                                <p class="text-[10px] text-slate-400">This file is <span id="update-current">v1.3.17</span> · Toolbox checks GitHub once a day for new versions — the check sends nothing but the request itself</p>
+                                <p class="text-[10px] text-slate-400">This file is <span id="update-current">v1.3.18</span> · Toolbox checks GitHub once a day for new versions — the check sends nothing but the request itself</p>
                             </div>
                         </div>
                         <div class="flex items-center gap-2 flex-wrap">
@@ -1817,9 +1817,27 @@
                         </div>
                         <p class="text-[10px] text-slate-400">Downloading gives you the new Toolbox file — open it once it's saved; your saved data stays in this browser. Reinstall / patch downloads the latest release even when it is the same version — use it to repair a broken copy; it will not downgrade you to an older release.</p>
                     </div>
+
+                    <!-- v1.3.18: Screenshots (capture every tab for the GitHub pictures) -->
+                    <div class="p-3 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl space-y-2">
+                        <div class="flex items-center space-x-3">
+                            <div class="p-2 bg-slate-200 dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 rounded-lg">
+                                <i class="fa-solid fa-camera"></i>
+                            </div>
+                            <div>
+                                <h3 class="font-bold text-xs text-slate-900 dark:text-white">Screenshots</h3>
+                                <p class="text-[10px] text-slate-400">Save a picture of every tab — made for updating the GitHub pictures</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <button id="capture-all-btn" onclick="captureAllTabs()" class="px-3 py-1.5 bg-slate-200 dark:bg-zinc-900 hover:bg-slate-300 dark:hover:bg-zinc-800 text-slate-900 dark:text-white rounded-xl font-bold text-xs transition active:scale-95">Capture all tabs</button>
+                            <span id="capture-status" class="text-[10px] text-slate-400"></span>
+                        </div>
+                        <p class="text-[10px] text-slate-400">Each tab downloads as its own JPG (toolbox-home.jpg, toolbox-settings.jpg, …) into your browser's Downloads folder. Your browser may ask once to allow multiple downloads — say yes, or only the first picture will save.</p>
+                    </div>
                 </div>
             </div>
-            <div class="text-center text-[11px] text-slate-400 dark:text-zinc-500 pb-2">Toolbox · Web Edition · Version 1.3.17 · by Shawn Rodis</div>
+            <div class="text-center text-[11px] text-slate-400 dark:text-zinc-500 pb-2">Toolbox · Web Edition · Version 1.3.18 · by Shawn Rodis</div>
         </section>
 
 <section id="tab-skytrack" class="tab-content space-y-4 hidden relative">
@@ -5545,6 +5563,68 @@
         function exportAppToJPG(fileBase, prettyName) {
             if (typeof html2canvas !== 'function') { showToast('JPG export is unavailable right now.'); return; }
             __exportElToJPG(document.body, fileBase + '.jpg', prettyName + ' exported to JPG!');
+        }
+
+        // v1.3.18: Settings > Screenshots > Capture all tabs. Walks
+        // every tab, lets it settle, and downloads one JPG per tab
+        // with a stable name (no timestamp) for the GitHub pictures.
+        // Ends back in Settings, where it started.
+        let __capturingAllTabs = false;
+        async function captureAllTabs() {
+            if (__capturingAllTabs) return;
+            if (typeof html2canvas !== 'function') { showToast('Screenshots are unavailable right now.'); return; }
+            __capturingAllTabs = true;
+            const btn = document.getElementById('capture-all-btn');
+            const status = document.getElementById('capture-status');
+            if (btn) btn.disabled = true;
+            const tabs = [
+                ['tab-home', 'home'],
+                ['tab-curr', 'currency-converter'],
+                ['tab-time', 'time-converter'],
+                ['tab-unit', 'shopping-assistant'],
+                ['tab-pto', 'pto-tracker'],
+                ['tab-split', 'split-bill'],
+                ['tab-tip', 'tip-calculator'],
+                ['tab-unitconv', 'unit-converter'],
+                ['tab-tally', 'tally-counter'],
+                ['tab-notes', 'notes'],
+                ['tab-memegen', 'meme-generator'],
+                ['tab-skytrack', 'flight-tracker'],
+                ['tab-pdftools', 'pdf-tools'],
+                ['tab-squarepic', 'square-pic'],
+                ['tab-settings', 'settings']
+            ];
+            const wait = ms => new Promise(r => setTimeout(r, ms));
+            let saved = 0;
+            try {
+                for (const [tabId, slug] of tabs) {
+                    if (!document.getElementById(tabId)) continue;
+                    if (status) status.textContent = 'Capturing ' + slug + '… (' + (saved + 1) + ' of ' + tabs.length + ')';
+                    switchTab(tabId);
+                    window.scrollTo(0, 0);
+                    await wait(700);
+                    const blob = await __captureElJPGBlob(document.body);
+                    const a = document.createElement('a');
+                    a.download = 'toolbox-' + slug + '.jpg';
+                    a.href = URL.createObjectURL(blob);
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+                    saved++;
+                    await wait(450);
+                }
+                if (status) status.textContent = 'Saved ' + saved + ' screenshots to Downloads.';
+                showToast('Saved ' + saved + ' screenshots!');
+            } catch (err) {
+                if (status) status.textContent = 'Stopped after ' + saved + ' screenshot(s): ' + err.message;
+                showToast('Screenshot capture failed.');
+            } finally {
+                switchTab('tab-settings');
+                window.scrollTo(0, 0);
+                __capturingAllTabs = false;
+                if (btn) btn.disabled = false;
+            }
         }
 
         // Elements marked data-html2canvas-ignore are detached during captures
