@@ -204,6 +204,15 @@ Development history and internal build notes live in [DEV_NOTES.md](DEV_NOTES.md
 - **PaddleOCR** (PP-OCRv6 models) — Copyright (c) PaddlePaddle, Apache License 2.0. The ONNX conversions bundled with the Android app and loaded by the web edition come from the [ppu-paddle-ocr-models](https://github.com/PT-Perkasa-Pilar-Utama/ppu-paddle-ocr-models) repository; the web edition runs them through the MIT-licensed [ppu-paddle-ocr](https://www.npmjs.com/package/ppu-paddle-ocr) library, whose pipeline the Android port mirrors. See `app/src/main/assets/ocr/NOTICE` in this repository.
 - **ONNX Runtime** — Copyright (c) Microsoft Corporation, MIT License.
 
+## Donations
+
+Toolbox is free and open source, and it will stay that way.
+If it helped you and you'd like to say thanks, donations are
+completely optional — any amount is good, and no amount is expected.
+
+- **Venmo:** [@Shawn-Rodis](https://venmo.com/u/Shawn-Rodis)
+- **Cash App:** [$ShawnRodis](https://cash.app/$ShawnRodis)
+
 ## License
 
 Copyright (C) 2026 Shawn Rodis
