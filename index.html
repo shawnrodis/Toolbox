@@ -6,6 +6,172 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>Toolbox (Shawn Rodis)</title>
     <meta name="version" content="1.3.21">
+    <script>
+/* ============ Toolbox Diagnostics : BEGIN ============ */
+// Local troubleshooting log (Settings > Diagnostics). On by default;
+// the toggle (toolbox_diagnostics) syncs like other settings, but the
+// log itself (toolbox_diagnostics_log) is device-local and NEVER
+// synced. Ring buffer capped at 256 KB, oldest entries drop off.
+// Records startup/version, update-check and sync results, and
+// uncaught errors. Never records API keys, tokens, passwords, or
+// user data contents; messages are sanitised as a backstop (URL
+// query strings stripped, token/key/password values redacted).
+const DIAG_KEY = 'toolbox_diagnostics';
+const DIAG_LOG_KEY = 'toolbox_diagnostics_log';
+const DIAG_CAP = 262144; // 256 KB of text
+const DIAG_LINE_MAX = 500;
+let diagBuffer = null;
+let diagSuspended = false;
+let diagLastSig = '';
+let diagLastAt = 0;
+
+function diagEnabled() {
+    try { return localStorage.getItem(DIAG_KEY) !== 'off'; }
+    catch (e) { return true; }
+}
+function diagVersion() {
+    try {
+        const m = document.querySelector('meta[name="version"]');
+        if (m && m.content) return String(m.content).trim();
+    } catch (e) { /* stubbed DOM in tests */ }
+    return '0.0.0';
+}
+function diagSanitize(msg) {
+    let out = String(msg == null ? '' : msg);
+    out = out.replace(/https?:\/\/[^\s'")]+/g, m => m.split('?')[0].split('#')[0]);
+    out = out.replace(/\b(token|api[-_ ]?key|password|secret|authorization|auth)\b\s*[:=]\s*\S+/gi, '$1=[redacted]');
+    out = out.replace(/\s+/g, ' ').trim();
+    if (out.length > DIAG_LINE_MAX) out = out.slice(0, DIAG_LINE_MAX) + '…';
+    return out;
+}
+function diagLoad() {
+    if (diagBuffer !== null) return diagBuffer;
+    try {
+        const raw = localStorage.getItem(DIAG_LOG_KEY) || '';
+        diagBuffer = raw ? raw.split('\n').filter(Boolean) : [];
+    } catch (e) { diagBuffer = []; }
+    return diagBuffer;
+}
+function diagPersist() {
+    try {
+        localStorage.setItem(DIAG_LOG_KEY, diagBuffer.join('\n'));
+    } catch (e) {
+        // Storage full: drop the oldest half and retry once.
+        try {
+            diagBuffer = diagBuffer.slice(Math.floor(diagBuffer.length / 2));
+            localStorage.setItem(DIAG_LOG_KEY, diagBuffer.join('\n'));
+        } catch (e2) { /* log stays in memory */ }
+    }
+}
+function diagLog(level, msg) {
+    try {
+        if (diagSuspended || !diagEnabled()) return;
+        const clean = diagSanitize(msg);
+        if (!clean) return;
+        const now = Date.now();
+        const sig = level + ' ' + clean;
+        // Identical repeats within 30 s (e.g. auto-sync failing every
+        // second) are recorded once.
+        if (sig === diagLastSig && now - diagLastAt < 30000) return;
+        diagLastSig = sig;
+        diagLastAt = now;
+        const buf = diagLoad();
+        buf.push(new Date(now).toISOString() + ' [' + level + '] ' + clean);
+        let size = 0;
+        for (const line of buf) size += line.length + 1;
+        while (size > DIAG_CAP && buf.length > 1) size -= buf.shift().length + 1;
+        diagPersist();
+        diagRender();
+    } catch (e) { /* logging must never break the app */ }
+}
+function diagText() {
+    const buf = diagLoad();
+    const head = 'Toolbox diagnostics log · Web Edition v' + diagVersion() +
+        ' · copied ' + new Date().toISOString() +
+        ' · logging ' + (diagEnabled() ? 'on' : 'off');
+    return head + '\n' + (buf.length ? buf.join('\n') : '(log is empty)');
+}
+function diagRender() {
+    try {
+        const btn = document.getElementById('settings-diag-toggle');
+        if (btn) btn.textContent = diagEnabled() ? 'On' : 'Off';
+        const st = document.getElementById('diag-status');
+        if (st) {
+            const buf = diagLoad();
+            let size = 0;
+            for (const line of buf) size += line.length + 1;
+            st.textContent = buf.length + ' entr' + (buf.length === 1 ? 'y' : 'ies') +
+                ' · ' + Math.max(1, Math.round(size / 1024)) + ' KB';
+        }
+    } catch (e) { /* settings card not in the DOM yet */ }
+}
+function diagToggle() {
+    const turnOn = !diagEnabled();
+    if (!turnOn) diagLog('info', 'diagnostics logging turned off');
+    try { localStorage.setItem(DIAG_KEY, turnOn ? 'on' : 'off'); } catch (e) {}
+    if (turnOn) diagLog('info', 'diagnostics logging turned on');
+    diagRender();
+    if (typeof showToast === 'function') {
+        showToast(turnOn ? 'Diagnostics logging on.' : 'Diagnostics logging off.');
+    }
+}
+async function diagCopy() {
+    const text = diagText();
+    let ok = false;
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+            ok = true;
+        }
+    } catch (e) { ok = false; }
+    if (!ok) {
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            ok = document.execCommand('copy');
+            ta.remove();
+        } catch (e) { ok = false; }
+    }
+    if (typeof showToast === 'function') {
+        showToast(ok ? 'Diagnostics log copied.' : 'Could not copy the log.',
+            ok ? undefined : 'fa-solid fa-triangle-exclamation');
+    }
+    return ok;
+}
+function diagClear() {
+    diagBuffer = [];
+    diagLastSig = '';
+    try { localStorage.removeItem(DIAG_LOG_KEY); } catch (e) {}
+    diagRender();
+    if (typeof showToast === 'function') showToast('Diagnostics log cleared.');
+}
+// Reset Everything: erase the log and stop logging until the reload,
+// so the reset's own sync push cannot resurrect it.
+function diagResetBuffer() {
+    diagSuspended = true;
+    diagBuffer = [];
+    try { localStorage.removeItem(DIAG_LOG_KEY); } catch (e) {}
+}
+if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('error', e => {
+        diagLog('error', (e && e.message ? e.message : 'uncaught error') +
+            (e && e.filename ? ' at ' + e.filename + ':' + (e.lineno || 0) : ''));
+    });
+    window.addEventListener('unhandledrejection', e => {
+        const r = e ? e.reason : null;
+        diagLog('error', 'unhandled rejection: ' + ((r && r.message) || r || 'unknown'));
+    });
+}
+if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('DOMContentLoaded', diagRender);
+}
+diagLog('info', 'startup: Toolbox web v' + diagVersion());
+/* ============ Toolbox Diagnostics : END ============ */
+    </script>
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- FontAwesome Icons -->
@@ -1790,7 +1956,7 @@
                             </div>
                             <div>
                                 <h3 class="font-bold text-xs text-slate-900 dark:text-white">Reset Everything</h3>
-                                <p class="text-[10px] text-slate-400">Erases ALL saved data: theme, UI scale, tool order, PTO logs, tally items, tracked times, saved comparisons, Flight Tracker history, PDF scale, saved API keys</p>
+                                <p class="text-[10px] text-slate-400">Erases ALL saved data: theme, UI scale, tool order, PTO logs, tally items, tracked times, saved comparisons, Flight Tracker history, PDF scale, saved API keys, diagnostics log</p>
                             </div>
                         </div>
                         <button onclick="resetSettings()" class="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs transition active:scale-95 shadow-md">
@@ -1816,6 +1982,32 @@
                             <span id="update-status" class="text-[10px] text-slate-400">Not checked yet</span>
                         </div>
                         <p class="text-[10px] text-slate-400">Downloading verifies the file against the release checksum before saving it — open it once it's saved; your saved data stays in this browser. Reinstall / patch downloads the latest release even when it is the same version — use it to repair a broken copy; it will not downgrade you to an older release.</p>
+                    </div>
+
+                    <!-- Diagnostics: local troubleshooting log (see the Toolbox Diagnostics script) -->
+                    <div class="p-3 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl space-y-2">
+                        <div class="flex items-center space-x-3">
+                            <div class="p-2 bg-slate-200 dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 rounded-lg">
+                                <i class="fa-solid fa-stethoscope"></i>
+                            </div>
+                            <div>
+                                <h3 class="font-bold text-xs text-slate-900 dark:text-white">Diagnostics</h3>
+                                <p class="text-[10px] text-slate-400">A local log for troubleshooting · never sent anywhere, never synced</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center justify-between">
+                            <div>
+                                <p class="text-xs font-semibold text-slate-900 dark:text-white">Logging</p>
+                                <p class="text-[10px] text-slate-400">Startup, update checks, sync results and errors</p>
+                            </div>
+                            <button id="settings-diag-toggle" onclick="diagToggle()" class="px-3 py-1.5 bg-slate-200 dark:bg-zinc-900 hover:bg-slate-300 dark:hover:bg-zinc-800 text-slate-800 dark:text-zinc-200 rounded-xl font-bold text-xs transition active:scale-95">On</button>
+                        </div>
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <button onclick="diagCopy()" class="px-3 py-1.5 bg-slate-200 dark:bg-zinc-900 hover:bg-slate-300 dark:hover:bg-zinc-800 text-slate-900 dark:text-white rounded-xl font-bold text-xs transition active:scale-95">Copy log</button>
+                            <button onclick="diagClear()" class="px-3 py-1.5 bg-slate-200 dark:bg-zinc-900 hover:bg-slate-300 dark:hover:bg-zinc-800 text-slate-900 dark:text-white rounded-xl font-bold text-xs transition active:scale-95">Clear log</button>
+                            <span id="diag-status" class="text-[10px] text-slate-400"></span>
+                        </div>
+                        <p class="text-[10px] text-slate-400">The log holds no API keys, tokens, passwords or contents of your data, and is capped — the oldest entries drop off. Copy it when reporting a problem. Reset Everything erases it.</p>
                     </div>
 
                     <!-- v1.3.18: Screenshots (capture every tab) -->
@@ -3614,8 +3806,9 @@
         }
 
         async function resetSettings() {
-            const ok = confirm('Reset Everything?\n\nThis permanently erases ALL saved data:\n• Theme, UI scale, desktop mode, tool order, home style, sound\n• PTO logs & settings, tally items, tracked times\n• Shopping list & saved price comparisons\n• Notes\n• Flight Tracker history\n• PDF preview scale\n• Saved API keys\n• Sync secret token\n\nThis cannot be undone.');
+            const ok = confirm('Reset Everything?\n\nThis permanently erases ALL saved data:\n• Theme, UI scale, desktop mode, tool order, home style, sound\n• PTO logs & settings, tally items, tracked times\n• Shopping list & saved price comparisons\n• Notes\n• Flight Tracker history\n• PDF preview scale\n• Saved API keys\n• Sync secret token\n• Diagnostics setting & log\n\nThis cannot be undone.');
             if (!ok) return;
+            if (typeof diagResetBuffer === 'function') diagResetBuffer();
             const wasSyncing = (typeof syncConfigured === 'function' && syncConfigured());
             // Clear every stored value: toolbox settings AND all per-tool editable data.
             // (Sync credentials are cleared after the wipe is pushed, below.)
@@ -3625,7 +3818,8 @@
              'toolbox_comparison_options', 'toolbox_shop_items', 'skytrack_mobile_state', 'pdf_suite_preview_scale',
              'toolbox_currency_state', 'toolbox_time_state', 'toolbox_uc_state', 'toolbox_sbm_state', 'toolbox_notes',
              'toolbox_split_state', 'toolbox_tip_state', 'toolbox_aviationstack_key',
-             'toolbox_gemini_key_1', 'toolbox_gemini_key_2'
+             'toolbox_gemini_key_1', 'toolbox_gemini_key_2',
+             'toolbox_diagnostics', 'toolbox_diagnostics_log'
             ].forEach(k => localStorage.removeItem(k));
             // If sync was on, propagate the wipe to the server (best effort, 4s cap)
             // so other devices don't resurrect the data on their next pull.
@@ -3651,7 +3845,8 @@
             'toolbox_ui_scale', 'pdf_suite_preview_scale', 'skytrack_mobile_state',
             'toolbox_currency_state', 'toolbox_time_state', 'toolbox_sbm_state',
             'toolbox_split_state', 'toolbox_tip_state', 'toolbox_aviationstack_key',
-            'toolbox_gemini_key_1', 'toolbox_gemini_key_2', 'toolbox_custom_accent', 'toolbox_notes'];
+            'toolbox_gemini_key_1', 'toolbox_gemini_key_2', 'toolbox_custom_accent', 'toolbox_notes',
+            'toolbox_diagnostics'];
         const SYNC_URL_KEY = 'toolbox_sync_url';
         const SYNC_TOKEN_KEY = 'toolbox_sync_token';
         // Sync server URL: entered by the user in Settings and kept in
@@ -3776,9 +3971,11 @@
                 keys.forEach(k => { if (deleted.includes(k)) delete syncMeta[k]; else syncMeta[k] = at; });
                 _lsSetItem(SYNC_META_KEY, JSON.stringify(syncMeta));
                 syncSetStatus('Last synced ' + new Date().toLocaleTimeString());
+                if (typeof diagLog === 'function') diagLog('info', 'sync push ok: ' + keys.length + ' change(s) uploaded');
                 return { ok: true, applied: keys.length };
             } catch (err) {
                 syncSetStatus('Sync failed: ' + err.message);
+                if (typeof diagLog === 'function') diagLog('error', 'sync push failed: ' + err.message);
                 return { ok: false, error: err.message };
             }
         }
@@ -3819,9 +4016,11 @@
                 const data = await res.json();
                 const serverState = (data && data.state) || {};
                 const applied = syncApplyState(serverState, pending);
+                if (applied > 0 && typeof diagLog === 'function') diagLog('info', 'sync pull ok: ' + applied + ' update(s) downloaded');
                 return { ok: true, applied };
             } catch (err) {
                 syncSetStatus('Sync failed: ' + err.message);
+                if (typeof diagLog === 'function') diagLog('error', 'sync pull failed: ' + err.message);
                 return { ok: false, error: err.message };
             }
         }
@@ -4054,8 +4253,10 @@
                 keys.forEach(k => { if (deleted.includes(k)) delete syncMeta[k]; else syncMeta[k] = stamp; });
                 _lsSetItem(SYNC_META_KEY, JSON.stringify(syncMeta));
                 syncSetStatus('Last synced ' + new Date().toLocaleTimeString());
+                if (typeof diagLog === 'function') diagLog('info', 'sync push ok (Firebase): ' + keys.length + ' change(s) uploaded');
                 return { ok: true, applied: keys.length };
             } catch (err) {
+                if (typeof diagLog === 'function') diagLog('error', 'sync push failed (Firebase): ' + err.message);
                 if (err.message === 'auth') {
                     syncSetStatus('Firebase session expired — sign in again in Settings.');
                     return { ok: false, error: 'auth' };
@@ -4072,8 +4273,10 @@
                 const res = await fbDataRequest('GET', null);
                 const serverState = (await res.json()) || {};
                 const applied = syncApplyState(serverState, pending);
+                if (applied > 0 && typeof diagLog === 'function') diagLog('info', 'sync pull ok (Firebase): ' + applied + ' update(s) downloaded');
                 return { ok: true, applied };
             } catch (err) {
+                if (typeof diagLog === 'function') diagLog('error', 'sync pull failed (Firebase): ' + err.message);
                 if (err.message === 'auth') {
                     syncSetStatus('Firebase session expired — sign in again in Settings.');
                     return { ok: false, error: 'auth' };
@@ -5258,6 +5461,7 @@
             showToast(on ? 'Haptics on.' : 'Haptics off.');
         }
         function renderFeedbackToggles() {
+            if (typeof diagRender === 'function') diagRender();
             const s = document.getElementById('settings-sound-toggle');
             if (s) s.textContent = toolboxSoundOn() ? 'On' : 'Off';
             const h = document.getElementById('settings-haptics-toggle');
@@ -9253,6 +9457,7 @@ async function updateRunCheck(manual) {
         if (!info) throw new Error('bad response');
         updateLatestCache = info;
         updateError = null;
+        if (typeof diagLog === 'function') diagLog('info', 'update check ok: current v' + toolboxVersion() + ', latest v' + info.version);
         try {
             localStorage.setItem(UPDATE_LS_LATEST, info.version);
             localStorage.setItem(UPDATE_LS_HTML, info.htmlUrl || '');
@@ -9271,6 +9476,7 @@ async function updateRunCheck(manual) {
             }
         } catch (e) { /* storage unavailable */ }
     } catch (e) {
+        if (typeof diagLog === 'function') diagLog('error', 'update check failed: ' + ((e && e.message) || e));
         if (manual) updateError = "Couldn't check for updates — check your connection and try again.";
     }
     updateChecking = false;
@@ -9354,8 +9560,10 @@ async function updateDownloadVerified(info) {
                 localStorage.setItem(UPDATE_LS_INSTALLED_FP, info.fingerprint);
                 localStorage.removeItem(UPDATE_LS_DISMISSED_PATCH);
             } catch (e) { /* storage unavailable */ }
+            if (typeof diagLog === 'function') diagLog('info', 'update download verified: ' + verified.name);
             return true;
         }
+        if (typeof diagLog === 'function') diagLog('warn', 'update download could not be verified; plain download started');
         const a = document.createElement('a');
         a.href = info.htmlUrl;
         a.download = '';
