@@ -17,6 +17,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /**
  * v1.2.0 — in-app update checker (both editions share the design; the
@@ -31,6 +32,10 @@ import java.net.URL
  * manually any time from Settings → App updates. Auto-check
  * failures are silent; manual
  * failures are reported on the Settings card.
+ *
+ * v1.3.21 adds same-version patch detection (asset fingerprint
+ * name|size|updated_at|digest, dismiss per asset, SHA-256 verified
+ * download), matching the desktop apps.
  *
  * Bookkeeping is device-local DataStore (the toolbox_update_* keys
  * below) — never in SYNC_KEYS, never touched by Reset Everything,
@@ -47,6 +52,12 @@ const val UPDATE_APK_URL_KEY = "toolbox_update_apk_url"
 const val UPDATE_HTML_URL_KEY = "toolbox_update_html_url"
 const val UPDATE_RELEASE_URL_KEY = "toolbox_update_release_url"
 const val UPDATE_DISMISSED_KEY = "toolbox_update_dismissed"         // version dismissed on Home
+const val UPDATE_LATEST_FINGERPRINT_KEY = "toolbox_update_latest_fingerprint"
+const val UPDATE_LATEST_DIGEST_KEY = "toolbox_update_latest_digest"
+const val UPDATE_INSTALLED_FINGERPRINT_KEY = "toolbox_update_installed_fingerprint"
+const val UPDATE_DISMISSED_PATCH_KEY = "toolbox_update_dismissed_patch" // exact asset dismissed
+const val UPDATE_PENDING_FINGERPRINT_KEY = "toolbox_update_pending_fingerprint"
+const val UPDATE_PENDING_SINCE_KEY = "toolbox_update_pending_since" // package lastUpdateTime before install
 
 const val UPDATE_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
 
@@ -93,12 +104,80 @@ fun shouldAutoCheck(
 fun updateBannerVisible(current: String, latest: String?, dismissed: String?): Boolean =
     isUpdateAvailable(current, latest) && dismissed?.trim() != latest?.trim()
 
+/**
+ * v1.3.21 patch detection, matching the desktop apps: a release asset's
+ * fingerprint is name|size|updated_at|digest. Same version + a latest
+ * fingerprint different from the installed one = a patched build was
+ * re-uploaded under the same version.
+ */
+fun assetFingerprint(name: String, size: Long, updatedAt: String, digest: String): String =
+    "$name|$size|$updatedAt|$digest"
+
+/** Version embedded in a Toolbox_vX.Y.Z.apk/.html asset name, or null. */
+fun assetNameVersion(name: String): String? =
+    Regex("^Toolbox_v(.+)\\.(?:apk|html)$").matchEntire(name.trim())?.groupValues?.get(1)
+
+/** Version embedded in a fingerprint's asset name, or null. */
+fun fingerprintVersion(fingerprint: String?): String? =
+    fingerprint?.substringBefore('|')?.let { assetNameVersion(it) }
+
+/**
+ * True when the latest release is the SAME version as installed but its
+ * asset fingerprint differs from the installed build's, and that exact
+ * asset was not dismissed. An installed fingerprint from another version
+ * (manual install of a newer release) is not a patch signal.
+ */
+fun patchAvailable(
+    current: String,
+    latest: String?,
+    installedFingerprint: String?,
+    latestFingerprint: String?,
+    dismissedPatch: String?
+): Boolean =
+    !latest.isNullOrBlank() &&
+        compareVersions(latest, current) == 0 &&
+        !installedFingerprint.isNullOrBlank() &&
+        fingerprintVersion(installedFingerprint)?.let { compareVersions(it, current) == 0 } == true &&
+        !latestFingerprint.isNullOrBlank() &&
+        latestFingerprint != installedFingerprint &&
+        latestFingerprint != dismissedPatch
+
+/** Home banner: an undismissed newer version, or an undismissed patch. */
+fun updateBannerVisible(
+    current: String,
+    latest: String?,
+    dismissed: String?,
+    installedFingerprint: String?,
+    latestFingerprint: String?,
+    dismissedPatch: String?
+): Boolean =
+    updateBannerVisible(current, latest, dismissed) ||
+        patchAvailable(current, latest, installedFingerprint, latestFingerprint, dismissedPatch)
+
+/** Lowercase hex SHA-256 of [bytes]. */
+fun sha256Hex(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes)
+        .joinToString("") { "%02x".format(it) }
+
+/**
+ * Verified download: when GitHub reports a "sha256:<hex>" digest for the
+ * asset, the downloaded bytes must match it. No digest (or a digest in
+ * another algorithm) means nothing to verify against, so it passes.
+ */
+fun digestMatches(expectedDigest: String?, actualSha256Hex: String): Boolean {
+    val expected = expectedDigest?.trim()?.lowercase().orEmpty()
+    if (!expected.startsWith("sha256:")) return true
+    return expected.removePrefix("sha256:") == actualSha256Hex.lowercase()
+}
+
 /** The pieces of a GitHub release the updater needs. */
 data class LatestRelease(
     val version: String,          // tag_name without the leading "v"
     val apkUrl: String?,
     val htmlUrl: String?,
-    val releasePageUrl: String?
+    val releasePageUrl: String?,
+    val apkFingerprint: String? = null, // name|size|updated_at|digest of the APK asset
+    val apkDigest: String? = null       // GitHub "sha256:<hex>" digest, when reported
 )
 
 /**
@@ -113,6 +192,8 @@ fun parseLatestRelease(json: JSONObject): LatestRelease? {
     val version = tag.removePrefix("v").removePrefix("V")
     var apk: String? = null
     var html: String? = null
+    var apkFingerprint: String? = null
+    var apkDigest: String? = null
     val assets = json.optJSONArray("assets")
     if (assets != null) {
         for (i in 0 until assets.length()) {
@@ -120,7 +201,16 @@ fun parseLatestRelease(json: JSONObject): LatestRelease? {
             val name = a.optString("name")
             val url = a.optString("browser_download_url")
             if (url.isEmpty()) continue
-            if (apk == null && UPDATE_APK_ASSET.matches(name)) apk = url
+            if (apk == null && UPDATE_APK_ASSET.matches(name)) {
+                apk = url
+                apkDigest = a.optString("digest").ifEmpty { null }
+                apkFingerprint = assetFingerprint(
+                    name = name,
+                    size = a.optLong("size", 0L),
+                    updatedAt = a.optString("updated_at"),
+                    digest = a.optString("digest")
+                )
+            }
             if (html == null && UPDATE_HTML_ASSET.matches(name)) html = url
         }
     }
@@ -128,7 +218,9 @@ fun parseLatestRelease(json: JSONObject): LatestRelease? {
         version = version,
         apkUrl = apk,
         htmlUrl = html,
-        releasePageUrl = json.optString("html_url").ifEmpty { null }
+        releasePageUrl = json.optString("html_url").ifEmpty { null },
+        apkFingerprint = apkFingerprint,
+        apkDigest = apkDigest
     )
 }
 
@@ -139,6 +231,10 @@ data class UpdateUiState(
     val apkUrl: String? = null,
     val htmlUrl: String? = null,
     val releasePageUrl: String? = null,
+    val apkFingerprint: String? = null,
+    val apkDigest: String? = null,
+    val installedFingerprint: String? = null,
+    val dismissedPatch: String? = null,
     val error: String? = null,           // manual-check failures only
     val downloading: Boolean = false,
     val downloadPercent: Int = -1,       // -1 = indeterminate
@@ -165,21 +261,56 @@ class UpdateManager private constructor(
         ""
     }
 
+    private fun packageLastUpdateTime(): Long = try {
+        @Suppress("DEPRECATION")
+        appContext.packageManager.getPackageInfo(appContext.packageName, 0).lastUpdateTime
+    } catch (e: Exception) {
+        0L
+    }
+
     /** Loads the persisted last-known release info once (instant UI). */
     private suspend fun hydrate() {
         if (hydrated) return
         val snap = store.snapshot(
             listOf(
                 UPDATE_LATEST_VERSION_KEY, UPDATE_APK_URL_KEY,
-                UPDATE_HTML_URL_KEY, UPDATE_RELEASE_URL_KEY
+                UPDATE_HTML_URL_KEY, UPDATE_RELEASE_URL_KEY,
+                UPDATE_LATEST_FINGERPRINT_KEY, UPDATE_LATEST_DIGEST_KEY,
+                UPDATE_INSTALLED_FINGERPRINT_KEY, UPDATE_DISMISSED_PATCH_KEY,
+                UPDATE_PENDING_FINGERPRINT_KEY, UPDATE_PENDING_SINCE_KEY
             )
         )
+        // A verified download was handed to the system installer before
+        // the last restart. Android gives no install result back, so the
+        // package's lastUpdateTime is the witness: if it moved and the
+        // running version is the pending asset's version, that exact
+        // asset landed and becomes the installed fingerprint. If it did
+        // not move, the install was cancelled and the patch stays on
+        // offer.
+        var installed = snap[UPDATE_INSTALLED_FINGERPRINT_KEY]?.ifEmpty { null }
+        var dismissedPatch = snap[UPDATE_DISMISSED_PATCH_KEY]?.ifEmpty { null }
+        val pending = snap[UPDATE_PENDING_FINGERPRINT_KEY]?.ifEmpty { null }
+        val pendingSince = snap[UPDATE_PENDING_SINCE_KEY]?.toLongOrNull() ?: 0L
+        if (pending != null && packageLastUpdateTime() != pendingSince &&
+            fingerprintVersion(pending)?.let { compareVersions(it, currentVersion()) == 0 } == true
+        ) {
+            installed = pending
+            if (dismissedPatch == pending) dismissedPatch = null
+            store.setStringStateRaw(UPDATE_INSTALLED_FINGERPRINT_KEY, pending)
+            store.setStringStateRaw(UPDATE_DISMISSED_PATCH_KEY, dismissedPatch ?: "")
+            store.setStringStateRaw(UPDATE_PENDING_FINGERPRINT_KEY, "")
+            store.setStringStateRaw(UPDATE_PENDING_SINCE_KEY, "")
+        }
         _state.update {
             it.copy(
                 latestVersion = snap[UPDATE_LATEST_VERSION_KEY]?.ifEmpty { null },
                 apkUrl = snap[UPDATE_APK_URL_KEY]?.ifEmpty { null },
                 htmlUrl = snap[UPDATE_HTML_URL_KEY]?.ifEmpty { null },
-                releasePageUrl = snap[UPDATE_RELEASE_URL_KEY]?.ifEmpty { null }
+                releasePageUrl = snap[UPDATE_RELEASE_URL_KEY]?.ifEmpty { null },
+                apkFingerprint = snap[UPDATE_LATEST_FINGERPRINT_KEY]?.ifEmpty { null },
+                apkDigest = snap[UPDATE_LATEST_DIGEST_KEY]?.ifEmpty { null },
+                installedFingerprint = installed,
+                dismissedPatch = dismissedPatch
             )
         }
         hydrated = true
@@ -254,6 +385,24 @@ class UpdateManager private constructor(
             store.setStringStateRaw(UPDATE_APK_URL_KEY, rel.apkUrl ?: "")
             store.setStringStateRaw(UPDATE_HTML_URL_KEY, rel.htmlUrl ?: "")
             store.setStringStateRaw(UPDATE_RELEASE_URL_KEY, rel.releasePageUrl ?: "")
+            store.setStringStateRaw(UPDATE_LATEST_FINGERPRINT_KEY, rel.apkFingerprint ?: "")
+            store.setStringStateRaw(UPDATE_LATEST_DIGEST_KEY, rel.apkDigest ?: "")
+            // Baseline: the first same-version check with patch
+            // detection records the current asset as this install's
+            // fingerprint (a patch shipped before that check cannot be
+            // told apart from the installed build). The same applies
+            // when the recorded fingerprint is from another version,
+            // i.e. a newer release was installed by hand.
+            val current = currentVersion()
+            var installed = _state.value.installedFingerprint
+            if (compareVersions(rel.version, current) == 0 &&
+                rel.apkFingerprint != null &&
+                (installed.isNullOrBlank() ||
+                    fingerprintVersion(installed)?.let { compareVersions(it, current) != 0 } != false)
+            ) {
+                installed = rel.apkFingerprint
+                store.setStringStateRaw(UPDATE_INSTALLED_FINGERPRINT_KEY, installed)
+            }
             _state.update {
                 it.copy(
                     checking = false,
@@ -261,6 +410,9 @@ class UpdateManager private constructor(
                     apkUrl = rel.apkUrl,
                     htmlUrl = rel.htmlUrl,
                     releasePageUrl = rel.releasePageUrl,
+                    apkFingerprint = rel.apkFingerprint,
+                    apkDigest = rel.apkDigest,
+                    installedFingerprint = installed,
                     error = null
                 )
             }
@@ -324,6 +476,7 @@ class UpdateManager private constructor(
             try {
             val dir = File(appContext.cacheDir, "updates").apply { mkdirs() }
             val out = File(dir, "Toolbox-update.apk")
+            var downloadedSha = ""
             val conn = URL(url).openConnection() as HttpURLConnection
             conn.connectTimeout = 15_000
             conn.readTimeout = 60_000
@@ -331,6 +484,7 @@ class UpdateManager private constructor(
             try {
                 if (conn.responseCode != 200) throw IllegalStateException("HTTP ${conn.responseCode}")
                 val total = conn.contentLengthLong
+                val sha = MessageDigest.getInstance("SHA-256")
                 conn.inputStream.use { input ->
                     out.outputStream().use { output ->
                         val buf = ByteArray(64 * 1024)
@@ -339,6 +493,7 @@ class UpdateManager private constructor(
                             val n = input.read(buf)
                             if (n < 0) break
                             output.write(buf, 0, n)
+                            sha.update(buf, 0, n)
                             read += n
                             if (total > 0) {
                                 val pct = (read * 100 / total).toInt().coerceIn(0, 100)
@@ -347,8 +502,19 @@ class UpdateManager private constructor(
                         }
                     }
                 }
+                downloadedSha = sha.digest().joinToString("") { "%02x".format(it) }
             } finally {
                 conn.disconnect()
+            }
+            if (!digestMatches(_state.value.apkDigest, downloadedSha)) {
+                out.delete()
+                _state.update {
+                    it.copy(
+                        downloading = false,
+                        downloadError = "That download didn't match the release checksum — install cancelled."
+                    )
+                }
+                return@withContext null
             }
             val pkg = appContext.packageManager.getPackageArchiveInfo(
                 out.absolutePath, PackageManager.GET_META_DATA
@@ -362,6 +528,16 @@ class UpdateManager private constructor(
                     )
                 }
                 return@withContext null
+            }
+            // Record the pending asset before the installer runs; the
+            // next launch promotes it to the installed fingerprint only
+            // if the package actually changed (see hydrate()).
+            val pendingFp = _state.value.apkFingerprint
+            if (pendingFp != null) {
+                store.setStringStateRaw(UPDATE_PENDING_FINGERPRINT_KEY, pendingFp)
+                store.setStringStateRaw(
+                    UPDATE_PENDING_SINCE_KEY, packageLastUpdateTime().toString()
+                )
             }
             _state.update { it.copy(downloading = false, downloadPercent = 100, readyFile = out) }
             out

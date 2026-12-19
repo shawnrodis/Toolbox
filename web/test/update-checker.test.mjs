@@ -77,7 +77,8 @@ function makeDevice({ seed = {}, current = '1.2.0', fetchImpl }) {
     const factory = new Function(
         'localStorage', 'document', 'fetch',
         chunk + '\n;return { updateCompareVersions, updateVersionParts, updateIsAvailable,' +
-        ' updateShouldCheck, updatePickAssets, updateBannerVisible, updateRunCheck,' +
+        ' updateShouldCheck, updatePickAssets, updateBannerVisible, updatePatchAvailable,' +
+        ' updateAssetFingerprint, updateRunCheck,' +
         ' updateCheckNow, updateDismissBanner, toolboxVersion };'
     );
     device.api = factory(localStorage, document, fetchStub);
@@ -94,7 +95,7 @@ const FIXTURE = {
     assets: [
         { name: 'Other_v1.0.0.apk', browser_download_url: 'https://example.com/other.apk' },
         { name: 'Toolbox_v9.9.9.apk', browser_download_url: 'https://example.com/Toolbox_v9.9.9.apk' },
-        { name: 'Toolbox_v9.9.9.html', browser_download_url: 'https://example.com/Toolbox_v9.9.9.html' },
+        { name: 'Toolbox_v9.9.9.html', size: 123, updated_at: '2026-12-19T00:00:00Z', digest: 'sha256:abc', browser_download_url: 'https://example.com/Toolbox_v9.9.9.html' },
         { name: 'checksums.txt', browser_download_url: 'https://example.com/checksums.txt' }
     ]
 };
@@ -180,14 +181,59 @@ console.log('U4: auto-check on load populates state; manual failure is reported;
 }
 
 // ---------------------------------------------------------------- U5
-console.log('U5: throttled load makes no request');
+console.log('U5: check on every opening (throttle removed in v1.3.19)');
 {
     const d = makeDevice({
         seed: { toolbox_update_last_check: String(Date.now()) },
-        fetchImpl: async () => { throw new Error('must not be called'); }
+        fetchImpl: async () => jsonRes(FIXTURE)
     });
-    await new Promise(r => setTimeout(r, 60));
-    check('no fetch while inside the 24 h window', d.calls.length === 0);
+    await waitFor(() => d.calls.length > 0);
+    check('fetch runs even inside the old 24 h window', d.calls.length > 0);
+}
+
+// ---------------------------------------------------------------- U6
+console.log('U6: same-version patch detection (v1.3.21)');
+{
+    const fp = v => 'Toolbox_v' + v + '.html|123|2026-12-19T00:00:00Z|sha256:abc';
+    const patchedFp = 'Toolbox_v1.3.21.html|124|2026-12-20T00:00:00Z|sha256:def';
+    const rel = f => ({
+        tag_name: 'v1.3.21',
+        html_url: 'https://example.com/rel',
+        assets: [{ name: 'Toolbox_v1.3.21.html', size: 124,
+            updated_at: '2026-12-20T00:00:00Z', digest: 'sha256:def',
+            browser_download_url: 'https://example.com/Toolbox_v1.3.21.html' }]
+    });
+    // Baseline: first same-version check records the asset, no banner.
+    const base = makeDevice({ current: '1.3.21', fetchImpl: async () => jsonRes(rel()) });
+    await waitFor(() => base.localStorage.getItem('toolbox_update_installed_fingerprint') === patchedFp);
+    check('baseline fingerprint recorded', true);
+    check('no banner on baseline', base.document._els['update-banner']._classes.has('hidden'));
+    // Installed older build of same version: patch offered.
+    const d = makeDevice({
+        current: '1.3.21',
+        seed: { toolbox_update_installed_fingerprint: fp('1.3.21') },
+        fetchImpl: async () => jsonRes(rel())
+    });
+    await waitFor(() => d.document._els['update-status'].textContent.includes('Patched build'));
+    check('patched build status shown', true);
+    check('banner visible for patch', !d.document._els['update-banner']._classes.has('hidden'));
+    check('download points at patched html',
+        d.document._els['update-download'].href === 'https://example.com/Toolbox_v1.3.21.html');
+    d.api.updateDismissBanner();
+    check('dismissal is per exact asset',
+        d.localStorage.getItem('toolbox_update_dismissed_patch') === patchedFp);
+    check('banner hidden after patch dismiss', d.document._els['update-banner']._classes.has('hidden'));
+    // Pure rules.
+    const info = d.api.updatePickAssets(rel());
+    check('fingerprint is name|size|updated_at|digest', info.fingerprint === patchedFp);
+    check('same fingerprint is not a patch',
+        d.api.updatePatchAvailable('1.3.21', info, patchedFp, null) === false);
+    check('dismissed asset stays quiet',
+        d.api.updatePatchAvailable('1.3.21', info, fp('1.3.21'), patchedFp) === false);
+    check('installed fingerprint from another version is not a patch',
+        d.api.updatePatchAvailable('1.3.21', info, fp('1.3.20'), null) === false);
+    check('newer version is an update, not a patch',
+        d.api.updatePatchAvailable('1.3.20', info, fp('1.3.20'), null) === false);
 }
 
 console.log(failures === 0 ? '\nALL PASS' : '\n' + failures + ' FAILURE(S)');

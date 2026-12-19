@@ -86,6 +86,7 @@ import com.shawnrodis.toolbox.data.SyncManager
 import com.shawnrodis.toolbox.data.UPDATE_RELEASES_PAGE_URL
 import com.shawnrodis.toolbox.data.UpdateManager
 import com.shawnrodis.toolbox.data.isUpdateAvailable
+import com.shawnrodis.toolbox.data.patchAvailable
 import com.shawnrodis.toolbox.data.parseFirebaseConfig
 import com.shawnrodis.toolbox.data.syncConfigured
 import com.shawnrodis.toolbox.data.syncGetInterval
@@ -761,7 +762,7 @@ fun SettingsScreen(store: AppStore, onBack: () -> Unit, onCaptureAllTabs: (() ->
         // v1.0.5: version footer parity with the web editions.
         // v1.2.1: "by Shawn Rodis" moved here from the home header.
         Text(
-            "Toolbox · Android Edition · Version 1.3.20 · by Shawn Rodis",
+            "Toolbox · Android Edition · Version 1.3.21 · by Shawn Rodis",
             fontSize = 11.sp,
             color = palette.subtle,
             textAlign = TextAlign.Center,
@@ -1044,6 +1045,10 @@ private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
     val current = remember { updates.currentVersion() }
     val latest = state.latestVersion
     val updateAvailable = isUpdateAvailable(current, latest)
+    val patch = patchAvailable(
+        current, latest, state.installedFingerprint,
+        state.apkFingerprint, state.dismissedPatch
+    )
 
     SettingsCard(palette) {
         SettingsCardHeader(
@@ -1056,12 +1061,13 @@ private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
                 state.error != null -> state.error!!
                 state.note != null -> state.note!!
                 updateAvailable -> "Update available: v$latest"
+                patch -> "Patched build available: v$latest (same version, newer build)"
                 latest != null -> "You're up to date"
                 else -> "Not checked yet"
             },
             fontSize = 11.sp,
-            fontWeight = if (updateAvailable) FontWeight.Bold else FontWeight.Normal,
-            color = if (updateAvailable) palette.main else palette.subtle
+            fontWeight = if (updateAvailable || patch) FontWeight.Bold else FontWeight.Normal,
+            color = if (updateAvailable || patch) palette.main else palette.subtle
         )
         // Shared install flow for Download & install and
         // Reinstall / patch: permission gate, download, hand the
@@ -1101,7 +1107,7 @@ private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
                 text = "Reinstall / patch",
                 enabled = !state.checking && !state.downloading
             ) { installFlow { updates.reinstallNow() } }
-            if (updateAvailable && state.apkUrl != null) {
+            if ((updateAvailable || patch) && state.apkUrl != null) {
                 SettingsPillButton(
                     palette,
                     text = if (state.downloading) "Downloading…" else "Download & install",

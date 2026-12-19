@@ -56,6 +56,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.shawnrodis.toolbox.data.AppStore
 import com.shawnrodis.toolbox.data.UPDATE_DISMISSED_KEY
+import com.shawnrodis.toolbox.data.UPDATE_DISMISSED_PATCH_KEY
+import com.shawnrodis.toolbox.data.isUpdateAvailable
 import com.shawnrodis.toolbox.data.UpdateManager
 import com.shawnrodis.toolbox.data.updateBannerVisible
 import kotlinx.coroutines.launch
@@ -186,9 +188,17 @@ fun HomeScreen(store: AppStore, homeView: String, onOpen: (String) -> Unit) {
         val updates = remember { UpdateManager.get(context.applicationContext, store) }
         val updateState by updates.state.collectAsState()
         val dismissed by store.stringState(UPDATE_DISMISSED_KEY, "").collectAsState(initial = "")
+        val dismissedPatch by store.stringState(UPDATE_DISMISSED_PATCH_KEY, "")
+            .collectAsState(initial = "")
         val currentVersion = remember { updates.currentVersion() }
         val latestVersion = updateState.latestVersion
-        if (updateBannerVisible(currentVersion, latestVersion, dismissed.ifEmpty { null })) {
+        val newerAvailable = isUpdateAvailable(currentVersion, latestVersion)
+        if (updateBannerVisible(
+                currentVersion, latestVersion, dismissed.ifEmpty { null },
+                updateState.installedFingerprint, updateState.apkFingerprint,
+                dismissedPatch.ifEmpty { null }
+            )
+        ) {
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.primaryContainer
@@ -207,7 +217,8 @@ fun HomeScreen(store: AppStore, homeView: String, onOpen: (String) -> Unit) {
                     )
                     Spacer(Modifier.size(8.dp))
                     Text(
-                        "Toolbox v$latestVersion is available",
+                        if (newerAvailable) "Toolbox v$latestVersion is available"
+                        else "A patched build of Toolbox v$latestVersion is available",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.weight(1f)
@@ -216,7 +227,17 @@ fun HomeScreen(store: AppStore, homeView: String, onOpen: (String) -> Unit) {
                     IconButton(
                         onClick = {
                             scope.launch {
-                                store.setStringStateRaw(UPDATE_DISMISSED_KEY, latestVersion!!)
+                                // Dismiss per version for a newer release,
+                                // per exact asset for a patched build, so
+                                // a re-uploaded patch is offered again.
+                                if (newerAvailable) {
+                                    store.setStringStateRaw(UPDATE_DISMISSED_KEY, latestVersion!!)
+                                } else {
+                                    store.setStringStateRaw(
+                                        UPDATE_DISMISSED_PATCH_KEY,
+                                        updateState.apkFingerprint ?: ""
+                                    )
+                                }
                             }
                         }
                     ) {

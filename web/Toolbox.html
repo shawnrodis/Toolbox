@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<!-- Toolbox (Shawn Rodis) — Web Edition v1.3.20 -->
+<!-- Toolbox (Shawn Rodis) — Web Edition v1.3.21 -->
 <html lang="en" id="html-root" class="h-full w-full dark black selection:bg-indigo-500 selection:text-white overflow-x-hidden" data-accent="indigo">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>Toolbox (Shawn Rodis)</title>
-    <meta name="version" content="1.3.20">
+    <meta name="version" content="1.3.21">
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- FontAwesome Icons -->
@@ -1806,13 +1806,13 @@
                             </div>
                             <div>
                                 <h3 class="font-bold text-xs text-slate-900 dark:text-white">App Updates</h3>
-                                <p class="text-[10px] text-slate-400">This file is <span id="update-current">v1.3.20</span> · Toolbox checks GitHub every time it opens for new versions — the check sends nothing but the request itself</p>
+                                <p class="text-[10px] text-slate-400">This file is <span id="update-current">v1.3.21</span> · Toolbox checks GitHub every time it opens for new versions — the check sends nothing but the request itself</p>
                             </div>
                         </div>
                         <div class="flex items-center gap-2 flex-wrap">
                             <button onclick="updateCheckNow()" class="px-3 py-1.5 bg-slate-200 dark:bg-zinc-900 hover:bg-slate-300 dark:hover:bg-zinc-800 text-slate-900 dark:text-white rounded-xl font-bold text-xs transition active:scale-95">Check for updates</button>
                             <button onclick="updateReinstallNow()" class="px-3 py-1.5 bg-slate-200 dark:bg-zinc-900 hover:bg-slate-300 dark:hover:bg-zinc-800 text-slate-900 dark:text-white rounded-xl font-bold text-xs transition active:scale-95">Reinstall / patch</button>
-                            <a id="update-download" href="#" class="hidden px-3 py-1.5 accent-bg text-white rounded-xl font-bold text-xs shadow-md active:scale-95 transition">Download the new version</a>
+                            <a id="update-download" href="#" onclick="updateMarkDownloaded()" class="hidden px-3 py-1.5 accent-bg text-white rounded-xl font-bold text-xs shadow-md active:scale-95 transition">Download the new version</a>
                             <span id="update-status" class="text-[10px] text-slate-400">Not checked yet</span>
                         </div>
                         <p class="text-[10px] text-slate-400">Downloading gives you the new Toolbox file — open it once it's saved; your saved data stays in this browser. Reinstall / patch downloads the latest release even when it is the same version — use it to repair a broken copy; it will not downgrade you to an older release.</p>
@@ -1837,7 +1837,7 @@
                     </div>
                 </div>
             </div>
-            <div class="text-center text-[11px] text-slate-400 dark:text-zinc-500 pb-2">Toolbox · Web Edition · Version 1.3.20 · by Shawn Rodis</div>
+            <div class="text-center text-[11px] text-slate-400 dark:text-zinc-500 pb-2">Toolbox · Web Edition · Version 1.3.21 · by Shawn Rodis</div>
         </section>
 
 <section id="tab-skytrack" class="tab-content space-y-4 hidden relative">
@@ -9121,7 +9121,7 @@ let sbmIsRandomMode = false;
 // repo) for the latest release and compares it with this file's own
 // version stamp (<meta name="version">). One unauthenticated GET per
 // check, nothing about the user or their data is sent. Automatic
-// checks are throttled to one attempt per 24 h and fail silently;
+// checks run on every opening and fail silently;
 // the Settings → App Updates card also has a manual check that
 // reports failures. A web page cannot replace the file it came
 // from, so the action is a one-click download of the new file.
@@ -9133,6 +9133,9 @@ const UPDATE_LS_LAST = 'toolbox_update_last_check';
 const UPDATE_LS_LATEST = 'toolbox_update_latest_version';
 const UPDATE_LS_HTML = 'toolbox_update_html_url';
 const UPDATE_LS_DISMISSED = 'toolbox_update_dismissed';
+const UPDATE_LS_FINGERPRINT = 'toolbox_update_latest_fingerprint';
+const UPDATE_LS_INSTALLED_FP = 'toolbox_update_installed_fingerprint';
+const UPDATE_LS_DISMISSED_PATCH = 'toolbox_update_dismissed_patch';
 
 function toolboxVersion() {
     try {
@@ -9176,21 +9179,46 @@ function updateShouldCheck(lastMs, nowMs) {
 
 // Picks the release's assets by NAME (Toolbox_v*.apk / *.html,
 // first match wins); download URLs are used verbatim from the API.
+function updateAssetFingerprint(a) {
+    return [a.name, a.size || 0, a.updated_at || '', a.digest || ''].join('|');
+}
+
 function updatePickAssets(json) {
     if (!json || !json.tag_name) return null;
     const version = String(json.tag_name).replace(/^v/i, '');
-    let apkUrl = null, htmlUrl = null;
+    let apkUrl = null, htmlUrl = null, fingerprint = null;
     const assets = Array.isArray(json.assets) ? json.assets : [];
     for (const a of assets) {
         if (!a || !a.name || !a.browser_download_url) continue;
         if (apkUrl === null && /^Toolbox_v.+\.apk$/.test(a.name)) apkUrl = a.browser_download_url;
-        if (htmlUrl === null && /^Toolbox_v.+\.html$/.test(a.name)) htmlUrl = a.browser_download_url;
+        if (htmlUrl === null && /^Toolbox_v.+\.html$/.test(a.name)) {
+            htmlUrl = a.browser_download_url;
+            fingerprint = updateAssetFingerprint(a);
+        }
     }
-    return { version, apkUrl, htmlUrl, releaseUrl: json.html_url || UPDATE_RELEASES_URL };
+    return { version, apkUrl, htmlUrl, fingerprint, releaseUrl: json.html_url || UPDATE_RELEASES_URL };
 }
 
-function updateBannerVisible(current, latest, dismissed) {
-    return updateIsAvailable(current, latest) && dismissed !== latest;
+// v1.3.21 patch detection, matching the desktop apps: same version +
+// a latest HTML-asset fingerprint (name|size|updated_at|digest)
+// different from the installed one = a patched build was re-uploaded
+// under the same version. Dismissal is per exact asset.
+function updateFingerprintVersion(fp) {
+    const m = /^Toolbox_v(.+)\.(?:apk|html)$/.exec(String(fp || '').split('|')[0]);
+    return m ? m[1] : null;
+}
+
+function updatePatchAvailable(current, info, installedFp, dismissedPatch) {
+    if (!info || !info.fingerprint || !installedFp) return false;
+    if (updateCompareVersions(info.version, current) !== 0) return false;
+    const installedVersion = updateFingerprintVersion(installedFp);
+    if (!installedVersion || updateCompareVersions(installedVersion, current) !== 0) return false;
+    return info.fingerprint !== installedFp && info.fingerprint !== dismissedPatch;
+}
+
+function updateBannerVisible(current, latest, dismissed, info, installedFp, dismissedPatch) {
+    return (updateIsAvailable(current, latest) && dismissed !== latest) ||
+        updatePatchAvailable(current, info, installedFp, dismissedPatch);
 }
 
 let updateChecking = false;
@@ -9206,6 +9234,7 @@ function updateLatestKnown() {
                 version: v,
                 apkUrl: null,
                 htmlUrl: localStorage.getItem(UPDATE_LS_HTML) || null,
+                fingerprint: localStorage.getItem(UPDATE_LS_FINGERPRINT) || null,
                 releaseUrl: UPDATE_RELEASES_URL
             };
         }
@@ -9228,6 +9257,19 @@ async function updateRunCheck(manual) {
         try {
             localStorage.setItem(UPDATE_LS_LATEST, info.version);
             localStorage.setItem(UPDATE_LS_HTML, info.htmlUrl || '');
+            localStorage.setItem(UPDATE_LS_FINGERPRINT, info.fingerprint || '');
+            // Baseline: the first same-version check with patch
+            // detection records the current asset as this copy's
+            // fingerprint. Same when the recorded fingerprint is from
+            // another version (a newer file was opened by hand).
+            const current = toolboxVersion();
+            const installedFp = localStorage.getItem(UPDATE_LS_INSTALLED_FP) || '';
+            const installedVersion = updateFingerprintVersion(installedFp);
+            if (info.fingerprint && updateCompareVersions(info.version, current) === 0 &&
+                (!installedFp || !installedVersion ||
+                 updateCompareVersions(installedVersion, current) !== 0)) {
+                localStorage.setItem(UPDATE_LS_INSTALLED_FP, info.fingerprint);
+            }
         } catch (e) { /* storage unavailable */ }
     } catch (e) {
         if (manual) updateError = "Couldn't check for updates — check your connection and try again.";
@@ -9259,6 +9301,12 @@ async function updateReinstallNow() {
         say('Reinstall file not found on the releases page.');
         return;
     }
+    if (info.fingerprint) {
+        try {
+            localStorage.setItem(UPDATE_LS_INSTALLED_FP, info.fingerprint);
+            localStorage.removeItem(UPDATE_LS_DISMISSED_PATCH);
+        } catch (e) { /* storage unavailable */ }
+    }
     say((updateCompareVersions(info.version, current) > 0
         ? 'Downloading v' + info.version + ' (you have v' + current + ')'
         : 'Reinstalling v' + info.version + ' over this copy') +
@@ -9274,9 +9322,28 @@ async function updateReinstallNow() {
 function updateDismissBanner() {
     const info = updateLatestKnown();
     if (info) {
-        try { localStorage.setItem(UPDATE_LS_DISMISSED, info.version); } catch (e) { /* ignore */ }
+        try {
+            // Newer release: dismiss per version. Patched build:
+            // dismiss per exact asset, so a re-upload is offered again.
+            if (updateIsAvailable(toolboxVersion(), info.version)) {
+                localStorage.setItem(UPDATE_LS_DISMISSED, info.version);
+            } else if (info.fingerprint) {
+                localStorage.setItem(UPDATE_LS_DISMISSED_PATCH, info.fingerprint);
+            }
+        } catch (e) { /* ignore */ }
     }
     updateRender();
+}
+
+// The download link was used: that exact asset is now this copy.
+function updateMarkDownloaded() {
+    const info = updateLatestKnown();
+    if (info && info.fingerprint) {
+        try {
+            localStorage.setItem(UPDATE_LS_INSTALLED_FP, info.fingerprint);
+            localStorage.removeItem(UPDATE_LS_DISMISSED_PATCH);
+        } catch (e) { /* ignore */ }
+    }
 }
 
 function updateRender() {
@@ -9285,6 +9352,12 @@ function updateRender() {
         const info = updateLatestKnown();
         const latest = info ? info.version : null;
         const available = updateIsAvailable(current, latest);
+        let installedFp = null, dismissedPatch = null;
+        try {
+            installedFp = localStorage.getItem(UPDATE_LS_INSTALLED_FP);
+            dismissedPatch = localStorage.getItem(UPDATE_LS_DISMISSED_PATCH);
+        } catch (e) { /* storage unavailable */ }
+        const patched = updatePatchAvailable(current, info, installedFp, dismissedPatch);
 
         const cur = document.getElementById('update-current');
         if (cur) cur.textContent = 'v' + current;
@@ -9294,13 +9367,15 @@ function updateRender() {
             status.textContent = updateChecking ? 'Checking for updates…'
                 : updateError ? updateError
                 : available ? 'Update available: v' + latest
+                : patched ? 'Patched build available: v' + latest + ' (same version, newer build)'
                 : latest ? "You're up to date"
                 : 'Not checked yet';
         }
 
         const dl = document.getElementById('update-download');
         if (dl) {
-            if (available) {
+            if (available || patched) {
+                dl.textContent = patched && !available ? 'Download the patched build' : 'Download the new version';
                 dl.href = (info && info.htmlUrl) || UPDATE_RELEASES_URL;
                 dl.classList.remove('hidden');
             } else {
@@ -9312,9 +9387,11 @@ function updateRender() {
         try { dismissed = localStorage.getItem(UPDATE_LS_DISMISSED); } catch (e) { /* ignore */ }
         const banner = document.getElementById('update-banner');
         if (banner) {
-            if (updateBannerVisible(current, latest, dismissed)) {
+            if (updateBannerVisible(current, latest, dismissed, info, installedFp, dismissedPatch)) {
                 const txt = document.getElementById('update-banner-text');
-                if (txt) txt.textContent = 'Toolbox v' + latest + ' is available.';
+                if (txt) txt.textContent = available
+                    ? 'Toolbox v' + latest + ' is available.'
+                    : 'A patched build of Toolbox v' + latest + ' is available.';
                 banner.classList.remove('hidden');
                 banner.classList.add('flex');
             } else {
