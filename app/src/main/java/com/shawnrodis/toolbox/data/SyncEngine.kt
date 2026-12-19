@@ -210,9 +210,11 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
             }
             store.setStringState(SYNC_META_KEY, syncMetaToJson(meta))
             setStatus("Last synced ${timeNow()}")
+            Diagnostics.log("info", "sync push ok: ${payload.keys.size} change(s) uploaded")
             OpResult(true, applied = payload.keys.size)
         } catch (e: Exception) {
             setStatus("Sync failed: ${e.message}")
+            Diagnostics.log("error", "sync push failed: ${e.message ?: e.javaClass.simpleName}")
             OpResult(false, error = e.message)
         }
     }
@@ -237,9 +239,13 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
                 if (v == null) store.removeStringStateRaw(k) else store.setStringStateRaw(k, v)
             }
             store.setStringState(SYNC_META_KEY, syncMetaToJson(plan.newMeta))
+            if (plan.applied > 0) {
+                Diagnostics.log("info", "sync pull ok: ${plan.applied} update(s) downloaded")
+            }
             OpResult(true, applied = plan.applied)
         } catch (e: Exception) {
             setStatus("Sync failed: ${e.message}")
+            Diagnostics.log("error", "sync pull failed: ${e.message ?: e.javaClass.simpleName}")
             OpResult(false, error = e.message)
         }
     }
@@ -419,12 +425,15 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
             }
             store.setStringState(SYNC_META_KEY, syncMetaToJson(meta))
             setStatus("Last synced ${timeNow()}")
+            Diagnostics.log("info", "sync push ok (Firebase): ${payload.keys.size} change(s) uploaded")
             OpResult(true, applied = payload.keys.size)
         } catch (e: FbAuthExpiredException) {
             setStatus("Firebase session expired — sign in again in Settings.")
+            Diagnostics.log("error", "sync push failed (Firebase): session expired")
             OpResult(false, error = "auth")
         } catch (e: Exception) {
             setStatus("Sync failed: ${e.message}")
+            Diagnostics.log("error", "sync push failed (Firebase): ${e.message ?: e.javaClass.simpleName}")
             OpResult(false, error = e.message)
         }
     }
@@ -447,12 +456,17 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
                 if (v == null) store.removeStringStateRaw(k) else store.setStringStateRaw(k, v)
             }
             store.setStringState(SYNC_META_KEY, syncMetaToJson(plan.newMeta))
+            if (plan.applied > 0) {
+                Diagnostics.log("info", "sync pull ok (Firebase): ${plan.applied} update(s) downloaded")
+            }
             OpResult(true, applied = plan.applied)
         } catch (e: FbAuthExpiredException) {
             setStatus("Firebase session expired — sign in again in Settings.")
+            Diagnostics.log("error", "sync pull failed (Firebase): session expired")
             OpResult(false, error = "auth")
         } catch (e: Exception) {
             setStatus("Sync failed: ${e.message}")
+            Diagnostics.log("error", "sync pull failed (Firebase): ${e.message ?: e.javaClass.simpleName}")
             OpResult(false, error = e.message)
         }
     }

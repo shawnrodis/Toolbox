@@ -45,7 +45,11 @@ data class AppSettings(
     val desktopMode: Boolean = false,
     // Parity pass — source toolbox_ui_scale / updateUIScale(): root scale
     // percent, slider range 25..150 step 5, default 100.
-    val uiScale: Int = 100
+    val uiScale: Int = 100,
+    // Diagnostics logging toggle (toolbox_diagnostics): on unless
+    // explicitly "off", like sound/haptics. The toggle syncs; the log
+    // itself is device-local and never synced (see Diagnostics.kt).
+    val diagnostics: Boolean = true
 )
 
 /** Source resetSettings(): the exact key lists it clears (in order). */
@@ -59,7 +63,10 @@ val RESET_KEYS_PRIMARY: List<String> = listOf(
     "pdf_suite_preview_scale", "toolbox_currency_state", "toolbox_time_state",
     "toolbox_uc_state", "toolbox_sbm_state", "toolbox_notes",
     "toolbox_split_state", "toolbox_tip_state", "toolbox_aviationstack_key",
-    "toolbox_gemini_key_1", "toolbox_gemini_key_2"
+    "toolbox_gemini_key_1", "toolbox_gemini_key_2", "toolbox_diagnostics"
+    // The diagnostics log itself is an internal file on Android
+    // (localStorage key toolbox_diagnostics_log on the web); Reset
+    // Everything deletes it via Diagnostics.clearAndSuspend().
 )
 
 /** Source resetSettings(): sync state cleared after the wipe is pushed. */
@@ -126,7 +133,8 @@ class AppStore(private val context: Context) {
             } ?: "iphone",
             desktopMode = p[stringPreferencesKey("toolbox_desktop")] == "true",
             uiScale = p[stringPreferencesKey("toolbox_ui_scale")]?.toIntOrNull()
-                ?.coerceIn(25, 150) ?: 100
+                ?.coerceIn(25, 150) ?: 100,
+            diagnostics = diagnosticsOn(p[stringPreferencesKey(DIAGNOSTICS_KEY)])
         )
     }
 

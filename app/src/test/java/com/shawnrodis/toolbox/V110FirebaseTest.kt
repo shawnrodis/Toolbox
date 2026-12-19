@@ -135,7 +135,7 @@ class V110FirebaseTest {
 
     @Test
     fun firebaseKeys_areDeviceLocal_neverSynced() {
-        assertEquals(26, SYNC_KEYS.size)
+        assertEquals(27, SYNC_KEYS.size)
         for (k in listOf(
             SYNC_PROVIDER_KEY, FB_CONFIG_KEY, FB_EMAIL_KEY, FB_REFRESH_KEY, FB_UID_KEY,
             "toolbox_haptics"

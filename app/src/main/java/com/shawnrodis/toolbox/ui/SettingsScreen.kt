@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.MedicalServices
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RotateLeft
 import androidx.compose.material.icons.filled.Search
@@ -70,6 +71,8 @@ import androidx.compose.ui.unit.sp
 import com.shawnrodis.toolbox.data.ACCENTS
 import com.shawnrodis.toolbox.data.AppSettings
 import com.shawnrodis.toolbox.data.AppStore
+import com.shawnrodis.toolbox.data.DIAGNOSTICS_KEY
+import com.shawnrodis.toolbox.data.Diagnostics
 import com.shawnrodis.toolbox.data.FB_CONFIG_KEY
 import com.shawnrodis.toolbox.data.FB_EMAIL_KEY
 import com.shawnrodis.toolbox.data.FB_REFRESH_KEY
@@ -107,7 +110,7 @@ import kotlinx.coroutines.launch
  *   Home Screen Style → UI Size & Scale → Desktop Mode → Fullscreen →
  *   Appearance Theme → Sounds & Haptics → API Keys → Sync Across
  *   Devices (+ Auto-sync) → Reset Everything → App updates →
- *   version footer.
+ *   Diagnostics → Screenshots → version footer.
  * Fullscreen and the Sound toggle are header/taskbar actions in the
  * source; they live here as native citizens of the same card design
  * (Sound since Phase 1, Fullscreen since the parity pass), and the
@@ -755,6 +758,9 @@ fun SettingsScreen(store: AppStore, onBack: () -> Unit, onCaptureAllTabs: (() ->
             // ---- App updates (v1.2.0) -----------------------------------
             AppUpdatesCard(store, palette)
 
+            // ---- Diagnostics (local troubleshooting log) ----------------
+            DiagnosticsCard(store, palette, settings.diagnostics)
+
             // ---- Screenshots (v1.3.18) ----------------------------------
             ScreenshotsCard(palette, onCaptureAllTabs)
         }
@@ -1148,6 +1154,68 @@ private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
 }
 
 /**
+ * "Diagnostics" card: the local troubleshooting log (see
+ * Diagnostics.kt). Logging toggle (on by default, syncs like other
+ * settings), Copy log for bug reports, Clear log. The log itself is
+ * device-local and never synced.
+ */
+@Composable
+private fun DiagnosticsCard(store: AppStore, palette: SettingsPalette, diagnosticsOn: Boolean) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // Re-render the entry count/size whenever the log changes.
+    val revision by Diagnostics.revision.collectAsState()
+    val entries = remember(revision) { Diagnostics.entryCount() }
+    val sizeKb = remember(revision) { maxOf(1, Diagnostics.sizeBytes() / 1024) }
+
+    SettingsCard(palette) {
+        SettingsCardHeader(
+            palette, Icons.Filled.MedicalServices, "Diagnostics",
+            "A local log for troubleshooting · never sent anywhere, never synced"
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Logging", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.main)
+                Text(
+                    "Startup, update checks, sync results and errors.",
+                    fontSize = 10.sp, color = palette.subtle
+                )
+            }
+            SettingsPillButton(palette, if (diagnosticsOn) "On" else "Off", accent = diagnosticsOn) {
+                val next = !diagnosticsOn
+                if (!next) Diagnostics.log("info", "diagnostics logging turned off")
+                Diagnostics.setEnabled(next)
+                if (next) Diagnostics.log("info", "diagnostics logging turned on")
+                scope.launch { store.setSetting(DIAGNOSTICS_KEY, if (next) "on" else "off") }
+                toast(context, if (next) "Diagnostics logging on." else "Diagnostics logging off.")
+            }
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SettingsPillButton(palette, text = "Copy log") {
+                copyToClipboard(context, Diagnostics.text(), "Diagnostics log copied.")
+            }
+            SettingsPillButton(palette, text = "Clear log") {
+                Diagnostics.clear()
+                toast(context, "Diagnostics log cleared.")
+            }
+            Text(
+                "$entries ${if (entries == 1) "entry" else "entries"} · $sizeKb KB",
+                fontSize = 10.sp, color = palette.subtle
+            )
+        }
+        SettingsHint(
+            palette,
+            "The log holds no API keys, tokens, passwords or contents of your " +
+                "data, and is capped — the oldest entries drop off. Copy it when " +
+                "reporting a problem. Reset Everything erases it."
+        )
+    }
+}
+
+/**
  * "Screenshots" card (v1.3.18): Capture all tabs walks every screen
  * and saves one PNG per screen to Downloads — for updating the
  * Downloads. The tour itself lives in Screenshots.kt and is
@@ -1217,7 +1285,7 @@ private fun ResetEverythingCard(store: AppStore, palette: SettingsPalette) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Reset Everything", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.main)
                 Text(
-                    "Erases ALL saved data: theme, UI scale, tool order, PTO logs, tally items, tracked times, saved comparisons, Flight Tracker history, PDF scale, saved API keys",
+                    "Erases ALL saved data: theme, UI scale, tool order, PTO logs, tally items, tracked times, saved comparisons, Flight Tracker history, PDF scale, saved API keys, diagnostics log",
                     fontSize = 10.sp, color = palette.subtle
                 )
             }
@@ -1244,7 +1312,8 @@ private fun ResetEverythingCard(store: AppStore, palette: SettingsPalette) {
                         "• Flight Tracker history\n" +
                         "• PDF preview scale\n" +
                         "• API key overrides\n" +
-                        "• Sync secret token\n\n" +
+                        "• Sync secret token\n" +
+                        "• Diagnostics setting & log\n\n" +
                         "This cannot be undone."
                 )
             },
@@ -1265,6 +1334,10 @@ private fun ResetEverythingCard(store: AppStore, palette: SettingsPalette) {
                         store.clearKeys(
                             com.shawnrodis.toolbox.data.RESET_KEYS_SYNC
                         )
+                        // Erase the diagnostics log and stop logging
+                        // for this process (the toggle key above is
+                        // already cleared back to default on).
+                        Diagnostics.clearAndSuspend()
                         resetting = false
                         toast(context, "Everything has been reset.")
                     }

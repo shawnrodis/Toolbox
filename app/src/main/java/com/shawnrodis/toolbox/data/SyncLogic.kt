@@ -9,7 +9,7 @@ import org.json.JSONObject
  * payload/pull maths can be verified by JVM unit tests.
  *
  * Source facts replicated exactly:
- *  - SYNC_KEYS: the 26 localStorage keys mirrored to the server, in the
+ *  - SYNC_KEYS: the 27 localStorage keys mirrored to the server, in the
  *    source's order. NOTE: 'toolbox_shop_items' was NOT in the HTML
  *    source's list (it is only in its Reset list); the owner directed on
  *    2026-10-22 that shopping items MUST sync, so it is appended here
@@ -39,7 +39,10 @@ val SYNC_KEYS: List<String> = listOf(
     "toolbox_currency_state", "toolbox_time_state", "toolbox_sbm_state",
     "toolbox_split_state", "toolbox_tip_state", "toolbox_aviationstack_key",
     "toolbox_gemini_key_1", "toolbox_gemini_key_2", "toolbox_custom_accent",
-    "toolbox_notes", "toolbox_shop_items"
+    "toolbox_notes", "toolbox_shop_items",
+    // Diagnostics toggle syncs like other settings; the log itself
+    // (toolbox_diagnostics_log on the web, a file on Android) never does.
+    "toolbox_diagnostics"
 )
 
 const val SYNC_URL_KEY = "toolbox_sync_url"

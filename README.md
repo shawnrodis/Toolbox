@@ -15,7 +15,7 @@ I built this because I was tired of hunting through separate apps and websites f
 
 ## Download
 
-**Latest release: [v1.3.21](https://github.com/shawnrodis/Toolbox/releases/tag/v1.3.21)** (same-version patch detection in the updater, with checksum-verified downloads on Android and the web; patched in place to require the exact-version release asset and to record a web download only after it verifies). Older notes are on the [Releases page](https://github.com/shawnrodis/Toolbox/releases).
+**Latest release: [v1.3.21](https://github.com/shawnrodis/Toolbox/releases/tag/v1.3.21)** (same-version patch detection in the updater, with checksum-verified downloads on Android and the web; patched in place to require the exact-version release asset, to record a web download only after it verifies, and to add the Settings > Diagnostics local log in both editions). Older notes are on the [Releases page](https://github.com/shawnrodis/Toolbox/releases).
 
 - **Android:** download `Toolbox_v1.3.21.apk` from the release, open it, and allow installs from your browser or file manager if Android asks. Needs Android 8.0 or newer.
 - **Web:** download [Toolbox_v1.3.21.html](https://github.com/shawnrodis/Toolbox/releases/download/v1.3.21/Toolbox_v1.3.21.html) and open it in any modern browser, or just use it at [shawnrodis.github.io/Toolbox](https://shawnrodis.github.io/Toolbox/). No install, no build step. The same file lives in this repo at `web/Toolbox.html`.
@@ -34,11 +34,13 @@ Both editions share one version number, so the APK and HTML with the same versio
 - **PDF Tools** to merge, split, rotate, convert, and OCR documents
 - **Square Pic** to square a photo with a blur, color, or gradient fill
 - **SpongeBob Meme Generator** for aLtErNaTiNg case
-- **Settings** for themes, accent color, home-screen style, Desktop Mode, UI scale, sounds, API keys, and sync
+- **Settings** for themes, accent color, home-screen style, Desktop Mode, UI scale, sounds, API keys, sync, and a diagnostics log
 
 Most tools can share results or export them as JPG or PDF.
 
 ## Updates
+
+Settings > Diagnostics keeps a small local log (startup, update checks, sync results, and errors — no keys, tokens, or contents of your data) that you can copy when reporting a problem. It is on by default, never sent anywhere, and never synced; Reset Everything erases it.
 
 Toolbox checks for updates when it opens, by asking this repo's GitHub Releases. Nothing about you is sent. You can also check manually in Settings > App updates. If a build is re-uploaded under the same version, Toolbox notices and offers that patched build too; dismissing it quiets that exact build only. On Android, an update downloads the new APK, verifies it against the release checksum when GitHub provides one, and opens the installer for you to confirm. On the web, you save the new HTML file and open it; your data stays in your browser.
 

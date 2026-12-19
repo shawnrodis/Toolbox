@@ -38,6 +38,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.shawnrodis.toolbox.data.AppSettings
 import com.shawnrodis.toolbox.data.AppStore
+import com.shawnrodis.toolbox.data.Diagnostics
 import com.shawnrodis.toolbox.data.accentColor
 import com.shawnrodis.toolbox.data.SyncManager
 import com.shawnrodis.toolbox.data.UpdateManager
@@ -94,6 +95,9 @@ import com.shawnrodis.toolbox.ui.theme.ToolboxNativeTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Diagnostics: uncaught-exception logger first, then the
+        // buffer/toggle load + startup line once the store is ready.
+        Diagnostics.installCrashHandler(applicationContext)
         enableEdgeToEdge()
         setContent {
             val store = remember { AppStore(applicationContext) }
@@ -106,6 +110,15 @@ class MainActivity : ComponentActivity() {
             val updates = remember { UpdateManager.get(applicationContext, store) }
             LaunchedEffect(Unit) { updates.autoCheck() }
             val settings by store.settings.collectAsState(initial = AppSettings())
+            LaunchedEffect(Unit) {
+                Diagnostics.init(
+                    applicationContext, store,
+                    UpdateManager.get(applicationContext, store).currentVersion()
+                )
+            }
+            LaunchedEffect(settings.diagnostics) {
+                Diagnostics.setEnabled(settings.diagnostics)
+            }
             // v1.1.0: haptics hook — init the vibrator once and keep the
             // central beep-hook gate current with the Settings toggle.
             LaunchedEffect(Unit) { ToolboxHaptics.init(applicationContext) }

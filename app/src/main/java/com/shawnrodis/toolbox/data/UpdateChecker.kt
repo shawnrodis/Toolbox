@@ -339,6 +339,10 @@ class UpdateManager private constructor(
         if (latest.isNullOrBlank()) return null // failure already reported
         val current = currentVersion()
         if (compareVersions(latest, current) < 0) {
+            Diagnostics.log(
+                "warn",
+                "reinstall skipped: latest v$latest is older than current v$current"
+            )
             _state.update {
                 it.copy(
                     note = null,
@@ -368,6 +372,10 @@ class UpdateManager private constructor(
         try {
             val rel = parseLatestRelease(JSONObject(httpGet(UPDATE_API_URL)))
                 ?: throw IllegalStateException("Unexpected response from GitHub")
+            Diagnostics.log(
+                "info",
+                "update check ok: current v${currentVersion()}, latest v${rel.version}"
+            )
             store.setStringStateRaw(UPDATE_LATEST_VERSION_KEY, rel.version)
             store.setStringStateRaw(UPDATE_APK_URL_KEY, rel.apkUrl ?: "")
             store.setStringStateRaw(UPDATE_HTML_URL_KEY, rel.htmlUrl ?: "")
@@ -404,6 +412,7 @@ class UpdateManager private constructor(
                 )
             }
         } catch (e: Exception) {
+            Diagnostics.log("error", "update check failed: ${e.message ?: e.javaClass.simpleName}")
             _state.update {
                 it.copy(
                     checking = false,
@@ -494,6 +503,7 @@ class UpdateManager private constructor(
                 conn.disconnect()
             }
             if (!digestMatches(_state.value.apkDigest, downloadedSha)) {
+                Diagnostics.log("error", "update download checksum mismatch; install cancelled")
                 out.delete()
                 _state.update {
                     it.copy(
@@ -507,6 +517,7 @@ class UpdateManager private constructor(
                 out.absolutePath, PackageManager.GET_META_DATA
             )?.packageName
             if (pkg != appContext.packageName) {
+                Diagnostics.log("error", "update download was not a Toolbox package; install cancelled")
                 out.delete()
                 _state.update {
                     it.copy(
@@ -527,8 +538,10 @@ class UpdateManager private constructor(
                 )
             }
             _state.update { it.copy(downloading = false, downloadPercent = 100, readyFile = out) }
+            Diagnostics.log("info", "update download verified: Toolbox v${_state.value.latestVersion}")
             out
         } catch (e: Exception) {
+            Diagnostics.log("error", "update download failed: ${e.message ?: e.javaClass.simpleName}")
             _state.update {
                 it.copy(
                     downloading = false,

@@ -66,8 +66,11 @@ class ParityLogicTest {
 
     @Test
     fun resetKeyLists_matchSourceResetSettings() {
-        // Source resetSettings() primary list (30 keys) and sync list (5).
-        assertEquals(30, RESET_KEYS_PRIMARY.size)
+        // Source resetSettings() primary list (31 keys; the web list
+        // also clears toolbox_diagnostics_log, which is a file on
+        // Android) and sync list (5).
+        assertEquals(31, RESET_KEYS_PRIMARY.size)
+        assertTrue(RESET_KEYS_PRIMARY.contains("toolbox_diagnostics"))
         assertTrue(RESET_KEYS_PRIMARY.contains("toolbox_notes"))
         assertTrue(RESET_KEYS_PRIMARY.contains("toolbox_taskbar_pins"))
         assertTrue(RESET_KEYS_PRIMARY.contains("toolbox_desktop_icon_pos"))
