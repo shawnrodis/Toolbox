@@ -1812,10 +1812,10 @@
                         <div class="flex items-center gap-2 flex-wrap">
                             <button onclick="updateCheckNow()" class="px-3 py-1.5 bg-slate-200 dark:bg-zinc-900 hover:bg-slate-300 dark:hover:bg-zinc-800 text-slate-900 dark:text-white rounded-xl font-bold text-xs transition active:scale-95">Check for updates</button>
                             <button onclick="updateReinstallNow()" class="px-3 py-1.5 bg-slate-200 dark:bg-zinc-900 hover:bg-slate-300 dark:hover:bg-zinc-800 text-slate-900 dark:text-white rounded-xl font-bold text-xs transition active:scale-95">Reinstall / patch</button>
-                            <a id="update-download" href="#" onclick="updateMarkDownloaded()" class="hidden px-3 py-1.5 accent-bg text-white rounded-xl font-bold text-xs shadow-md active:scale-95 transition">Download the new version</a>
+                            <a id="update-download" href="#" onclick="updateDownloadNow(event)" class="hidden px-3 py-1.5 accent-bg text-white rounded-xl font-bold text-xs shadow-md active:scale-95 transition">Download the new version</a>
                             <span id="update-status" class="text-[10px] text-slate-400">Not checked yet</span>
                         </div>
-                        <p class="text-[10px] text-slate-400">Downloading gives you the new Toolbox file — open it once it's saved; your saved data stays in this browser. Reinstall / patch downloads the latest release even when it is the same version — use it to repair a broken copy; it will not downgrade you to an older release.</p>
+                        <p class="text-[10px] text-slate-400">Downloading verifies the file against the release checksum before saving it — open it once it's saved; your saved data stays in this browser. Reinstall / patch downloads the latest release even when it is the same version — use it to repair a broken copy; it will not downgrade you to an older release.</p>
                     </div>
 
                     <!-- v1.3.18: Screenshots (capture every tab) -->
@@ -9124,11 +9124,12 @@ let sbmIsRandomMode = false;
 // checks run on every opening and fail silently;
 // the Settings → App Updates card also has a manual check that
 // reports failures. A web page cannot replace the file it came
-// from, so the action is a one-click download of the new file.
+// from, so the action is a one-click download of the new file,
+// verified against the release asset's size and SHA-256 before it
+// is saved (see updateDownloadVerified).
 // Bookkeeping keys are device-local (never in SYNC_KEYS).
 const UPDATE_API_URL = 'https://api.github.com/repos/shawnrodis/toolbox/releases/latest';
 const UPDATE_RELEASES_URL = 'https://github.com/shawnrodis/toolbox/releases/latest';
-const UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const UPDATE_LS_LAST = 'toolbox_update_last_check';
 const UPDATE_LS_LATEST = 'toolbox_update_latest_version';
 const UPDATE_LS_HTML = 'toolbox_update_html_url';
@@ -9173,12 +9174,10 @@ function updateIsAvailable(current, latest) {
     return !!latest && updateCompareVersions(latest, current) > 0;
 }
 
-function updateShouldCheck(lastMs, nowMs) {
-    return !lastMs || (nowMs - lastMs) >= UPDATE_INTERVAL_MS;
-}
-
-// Picks the release's assets by NAME (Toolbox_v*.apk / *.html,
-// first match wins); download URLs are used verbatim from the API.
+// Picks the release's assets by exact NAME for the release's own
+// version (Toolbox_v<version>.apk / .html) — an asset for any other
+// version is never picked, wherever it sits in the list. Download
+// URLs are used verbatim from the API.
 function updateAssetFingerprint(a) {
     return [a.name, a.size || 0, a.updated_at || '', a.digest || ''].join('|');
 }
@@ -9190,8 +9189,8 @@ function updatePickAssets(json) {
     const assets = Array.isArray(json.assets) ? json.assets : [];
     for (const a of assets) {
         if (!a || !a.name || !a.browser_download_url) continue;
-        if (apkUrl === null && /^Toolbox_v.+\.apk$/.test(a.name)) apkUrl = a.browser_download_url;
-        if (htmlUrl === null && /^Toolbox_v.+\.html$/.test(a.name)) {
+        if (apkUrl === null && a.name === 'Toolbox_v' + version + '.apk') apkUrl = a.browser_download_url;
+        if (htmlUrl === null && a.name === 'Toolbox_v' + version + '.html') {
             htmlUrl = a.browser_download_url;
             fingerprint = updateAssetFingerprint(a);
         }
@@ -9278,8 +9277,100 @@ async function updateRunCheck(manual) {
     updateRender();
 }
 
-// Manual check (Settings button): ignores the 24 h throttle.
+// Manual check (Settings button): reports failures.
 function updateCheckNow() { updateRunCheck(true); }
+
+// Verified download (v1.3.21 patch): fetch the Toolbox file as a
+// blob and check its size and SHA-256 (crypto.subtle) against the
+// release asset fingerprint (name|size|updated_at|sha256:<hex>)
+// before saving it through an object URL. The installed fingerprint
+// is recorded only after that verified save, so a failed or
+// mismatched download never marks a patched build as installed.
+// The release-asset host sends no CORS headers, so a browser cannot
+// fetch the asset URL itself; the GitHub Pages copy of the same
+// file does allow it, and the size+hash check makes the source
+// irrelevant — only bytes matching the fingerprint exactly are
+// saved as verified. If nothing verifies (offline, no digest in
+// the fingerprint, no crypto.subtle), the plain browser download
+// still runs, but the installed fingerprint is left alone.
+const UPDATE_PAGES_URL = 'https://shawnrodis.github.io/Toolbox/';
+let updateDownloading = false;
+
+function updateFingerprintParts(fp) {
+    const parts = String(fp || '').split('|');
+    if (parts.length < 4 || !parts[0]) return null;
+    const size = parseInt(parts[1], 10);
+    const digest = String(parts[3] || '').trim().toLowerCase();
+    if (!(size > 0) || digest.indexOf('sha256:') !== 0) return null;
+    return { name: parts[0], size: size, sha256: digest.slice(7) };
+}
+
+async function updateFetchVerified(info) {
+    const want = updateFingerprintParts(info && info.fingerprint);
+    if (!want) return null;
+    if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+    const sources = [];
+    if (info.htmlUrl) sources.push(info.htmlUrl);
+    if (sources.indexOf(UPDATE_PAGES_URL) < 0) sources.push(UPDATE_PAGES_URL);
+    for (const source of sources) {
+        try {
+            const res = await fetch(source, { cache: 'no-store' });
+            if (!res.ok) continue;
+            const buf = await res.arrayBuffer();
+            if (buf.byteLength !== want.size) continue;
+            const hash = await crypto.subtle.digest('SHA-256', buf);
+            const hex = Array.from(new Uint8Array(hash))
+                .map(b => b.toString(16).padStart(2, '0')).join('');
+            if (hex !== want.sha256) continue;
+            return { blob: new Blob([buf], { type: 'text/html' }), name: want.name };
+        } catch (e) { /* blocked or offline: try the next source */ }
+    }
+    return null;
+}
+
+function updateSaveBlob(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name || '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ } }, 4000);
+}
+
+// Downloads info's Toolbox file. Returns true when a verified copy
+// was saved (only then is the installed fingerprint recorded),
+// false when the plain unverified download ran instead, and null
+// when a download is already in progress.
+async function updateDownloadVerified(info) {
+    if (updateDownloading) return null;
+    updateDownloading = true;
+    try {
+        const verified = await updateFetchVerified(info);
+        if (verified) {
+            updateSaveBlob(verified.blob, verified.name);
+            try {
+                localStorage.setItem(UPDATE_LS_INSTALLED_FP, info.fingerprint);
+                localStorage.removeItem(UPDATE_LS_DISMISSED_PATCH);
+            } catch (e) { /* storage unavailable */ }
+            return true;
+        }
+        const a = document.createElement('a');
+        a.href = info.htmlUrl;
+        a.download = '';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return false;
+    } finally {
+        updateDownloading = false;
+    }
+}
+
+const UPDATE_UNVERIFIED_NOTE = 'Could not verify the download against the ' +
+    'release checksum, so a plain download was started instead — the ' +
+    'patched build may be offered again.';
 
 // Reinstall / patch (Settings button): fetch the latest release and
 // download its Toolbox file even when it is the same version — the
@@ -9301,22 +9392,16 @@ async function updateReinstallNow() {
         say('Reinstall file not found on the releases page.');
         return;
     }
-    if (info.fingerprint) {
-        try {
-            localStorage.setItem(UPDATE_LS_INSTALLED_FP, info.fingerprint);
-            localStorage.removeItem(UPDATE_LS_DISMISSED_PATCH);
-        } catch (e) { /* storage unavailable */ }
-    }
     say((updateCompareVersions(info.version, current) > 0
         ? 'Downloading v' + info.version + ' (you have v' + current + ')'
         : 'Reinstalling v' + info.version + ' over this copy') +
-        ' — open the saved file to replace this one.');
-    const a = document.createElement('a');
-    a.href = info.htmlUrl;
-    a.download = '';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+        ' — verifying it against the release checksum…');
+    const verified = await updateDownloadVerified(info);
+    if (verified === null) return; // a download is already running
+    updateRender();
+    say(verified
+        ? 'Saved v' + info.version + ' (checksum verified) — open the saved file to replace this one.'
+        : UPDATE_UNVERIFIED_NOTE);
 }
 
 function updateDismissBanner() {
@@ -9335,15 +9420,25 @@ function updateDismissBanner() {
     updateRender();
 }
 
-// The download link was used: that exact asset is now this copy.
-function updateMarkDownloaded() {
+// The Settings download link: same verified download as reinstall.
+// The link's href stays as the plain asset URL (right-click still
+// works); a normal click is intercepted so the file is fetched,
+// verified and saved, and only then marked as this copy's build.
+async function updateDownloadNow(event) {
     const info = updateLatestKnown();
-    if (info && info.fingerprint) {
-        try {
-            localStorage.setItem(UPDATE_LS_INSTALLED_FP, info.fingerprint);
-            localStorage.removeItem(UPDATE_LS_DISMISSED_PATCH);
-        } catch (e) { /* ignore */ }
-    }
+    // No asset on the release: let the link open the releases page.
+    if (!info || !info.htmlUrl) return false;
+    if (event && event.preventDefault) event.preventDefault();
+    const status = document.getElementById('update-status');
+    const say = (msg) => { if (status) status.textContent = msg; };
+    say('Downloading v' + info.version + ' — verifying it against the release checksum…');
+    const verified = await updateDownloadVerified(info);
+    if (verified === null) return false; // a download is already running
+    updateRender();
+    say(verified
+        ? 'Saved v' + info.version + ' (checksum verified) — open the saved file to replace this one.'
+        : UPDATE_UNVERIFIED_NOTE);
+    return verified;
 }
 
 function updateRender() {
@@ -9405,8 +9500,7 @@ function updateRender() {
 function updateInit() {
     try {
         updateRender();
-        // v1.3.19: check on every opening (the old once-per-24 h
-        // throttle is gone, per Shawn).
+        // v1.3.19: check on every opening, per Shawn.
         updateRunCheck(false);
     } catch (e) { /* never break startup over an update check */ }
 }
