@@ -1,10 +1,8 @@
 package com.shawnrodis.toolbox
 
-import com.shawnrodis.toolbox.data.UPDATE_CHECK_INTERVAL_MS
 import com.shawnrodis.toolbox.data.compareVersions
 import com.shawnrodis.toolbox.data.isUpdateAvailable
 import com.shawnrodis.toolbox.data.parseLatestRelease
-import com.shawnrodis.toolbox.data.shouldAutoCheck
 import com.shawnrodis.toolbox.data.updateBannerVisible
 import com.shawnrodis.toolbox.data.versionParts
 import org.json.JSONObject
@@ -17,9 +15,9 @@ import org.junit.Test
 /**
  * v1.2.0 — the update checker's pure logic (UpdateChecker.kt):
  * version comparison, GitHub release parsing + asset selection,
- * the 24 h auto-check throttle, and the Home banner's per-version
- * dismissal. The network and the installer hand-off are platform
- * plumbing around these functions and are not unit-tested here.
+ * and the Home banner's per-version dismissal. The network and
+ * the installer hand-off are platform plumbing around these
+ * functions and are not unit-tested here.
  */
 class V120UpdateCheckerTest {
 
@@ -132,21 +130,50 @@ class V120UpdateCheckerTest {
         assertNull(parseLatestRelease(JSONObject("""{"tag_name": ""}""")))
     }
 
-    // ---------------------------------------------------------- throttle
-
     @Test
-    fun throttle_neverCheckedAlwaysChecks() {
-        assertTrue(shouldAutoCheck(0L, 1_000_000L))
-        assertTrue(shouldAutoCheck(-5L, 1_000_000L))
-    }
-
-    @Test
-    fun throttle_withinAndBeyondInterval() {
-        val now = 100L * UPDATE_CHECK_INTERVAL_MS
-        assertFalse(shouldAutoCheck(now - 60_000L, now))                    // 1 min ago
-        assertFalse(shouldAutoCheck(now - UPDATE_CHECK_INTERVAL_MS + 1, now))
-        assertTrue(shouldAutoCheck(now - UPDATE_CHECK_INTERVAL_MS, now))   // exactly 24 h
-        assertTrue(shouldAutoCheck(now - 2 * UPDATE_CHECK_INTERVAL_MS, now))
+    fun parse_onlyExactVersionAssetsArePicked() {
+        // Assets for other versions come first (and a same-prefix
+        // near-miss last): only Toolbox_v<tag version> may be picked,
+        // so a stray or stale upload can never be offered or
+        // fingerprinted as this release.
+        val rel = parseLatestRelease(
+            releaseJson(
+                tag = "v1.3.21",
+                assets = """
+                [
+                  {"name": "Toolbox_v1.3.20.apk", "size": 1,
+                   "updated_at": "2026-12-18T00:00:00Z", "digest": "sha256:old",
+                   "browser_download_url": "https://example.com/old.apk"},
+                  {"name": "Toolbox_v9.9.9.html",
+                   "browser_download_url": "https://example.com/wrong.html"},
+                  {"name": "Toolbox_v1.3.21.apk", "size": 101,
+                   "updated_at": "2026-12-20T00:00:00Z", "digest": "sha256:bbb",
+                   "browser_download_url": "https://example.com/Toolbox_v1.3.21.apk"},
+                  {"name": "Toolbox_v1.3.21.html",
+                   "browser_download_url": "https://example.com/Toolbox_v1.3.21.html"},
+                  {"name": "Toolbox_v1.3.21.0.apk",
+                   "browser_download_url": "https://example.com/near.apk"}
+                ]
+                """.trimIndent()
+            )
+        )!!
+        assertEquals("https://example.com/Toolbox_v1.3.21.apk", rel.apkUrl)
+        assertEquals("https://example.com/Toolbox_v1.3.21.html", rel.htmlUrl)
+        assertEquals(
+            "Toolbox_v1.3.21.apk|101|2026-12-20T00:00:00Z|sha256:bbb",
+            rel.apkFingerprint
+        )
+        assertEquals("sha256:bbb", rel.apkDigest)
+        // No exact-version asset at all: no download is offered.
+        val none = parseLatestRelease(
+            releaseJson(
+                tag = "v1.3.21",
+                assets = """[{"name": "Toolbox_v1.3.20.apk",
+                    "browser_download_url": "https://example.com/old.apk"}]"""
+            )
+        )!!
+        assertNull(none.apkUrl)
+        assertNull(none.apkFingerprint)
     }
 
     // --------------------------------------------------------- dismissal

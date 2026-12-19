@@ -22,16 +22,15 @@ import java.security.MessageDigest
 /**
  * v1.2.0 — in-app update checker (both editions share the design; the
  * web counterpart lives in web/Toolbox.html's "Toolbox Update Checker"
- * block and uses the same keys, intervals and comparison rules).
+ * block and uses the same keys and comparison rules).
  *
  * Source of truth for "latest": the public GitHub Releases API of the
  * app's own repo — one unauthenticated GET per check, no identifiers
  * sent beyond the ordinary HTTP request. Checks run automatically on
  * every launch (v1.3.19, per Shawn: every app checks for updates
- * upon opening — the old once-per-24 h throttle is gone), and
- * manually any time from Settings → App updates. Auto-check
- * failures are silent; manual
- * failures are reported on the Settings card.
+ * upon opening) and manually any time from Settings → App updates.
+ * Auto-check failures are silent; manual failures are reported on
+ * the Settings card.
  *
  * v1.3.21 adds same-version patch detection (asset fingerprint
  * name|size|updated_at|digest, dismiss per asset, SHA-256 verified
@@ -58,11 +57,6 @@ const val UPDATE_INSTALLED_FINGERPRINT_KEY = "toolbox_update_installed_fingerpri
 const val UPDATE_DISMISSED_PATCH_KEY = "toolbox_update_dismissed_patch" // exact asset dismissed
 const val UPDATE_PENDING_FINGERPRINT_KEY = "toolbox_update_pending_fingerprint"
 const val UPDATE_PENDING_SINCE_KEY = "toolbox_update_pending_since" // package lastUpdateTime before install
-
-const val UPDATE_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
-
-private val UPDATE_APK_ASSET = Regex("^Toolbox_v.+\\.apk$")
-private val UPDATE_HTML_ASSET = Regex("^Toolbox_v.+\\.html$")
 
 /**
  * Numeric parts of a version string: a leading "v"/"V" is stripped,
@@ -92,13 +86,6 @@ fun compareVersions(a: String, b: String): Int {
 
 fun isUpdateAvailable(current: String, latest: String?): Boolean =
     !latest.isNullOrBlank() && compareVersions(latest, current) > 0
-
-/** Auto-check throttle: at most one attempt per [intervalMs]; never checked (≤ 0) always checks. */
-fun shouldAutoCheck(
-    lastCheckMs: Long,
-    nowMs: Long,
-    intervalMs: Long = UPDATE_CHECK_INTERVAL_MS
-): Boolean = lastCheckMs <= 0L || nowMs - lastCheckMs >= intervalMs
 
 /** Home banner shows only for an undismissed, actually-newer version. */
 fun updateBannerVisible(current: String, latest: String?, dismissed: String?): Boolean =
@@ -182,8 +169,10 @@ data class LatestRelease(
 
 /**
  * Parses a GitHub "latest release" response. Assets are picked by
- * NAME (Toolbox_v*.apk / Toolbox_v*.html, first match wins) and their
- * browser_download_url is used verbatim — the download URL pattern is
+ * exact NAME for the release's own version (Toolbox_v<version>.apk /
+ * Toolbox_v<version>.html) — an asset for any other version is never
+ * picked, wherever it sits in the list — and their
+ * browser_download_url is used verbatim: the download URL pattern is
  * never constructed locally. Returns null when there is no usable tag.
  */
 fun parseLatestRelease(json: JSONObject): LatestRelease? {
@@ -201,7 +190,7 @@ fun parseLatestRelease(json: JSONObject): LatestRelease? {
             val name = a.optString("name")
             val url = a.optString("browser_download_url")
             if (url.isEmpty()) continue
-            if (apk == null && UPDATE_APK_ASSET.matches(name)) {
+            if (apk == null && name == "Toolbox_v$version.apk") {
                 apk = url
                 apkDigest = a.optString("digest").ifEmpty { null }
                 apkFingerprint = assetFingerprint(
@@ -211,7 +200,7 @@ fun parseLatestRelease(json: JSONObject): LatestRelease? {
                     digest = a.optString("digest")
                 )
             }
-            if (html == null && UPDATE_HTML_ASSET.matches(name)) html = url
+            if (html == null && name == "Toolbox_v$version.html") html = url
         }
     }
     return LatestRelease(
@@ -316,7 +305,7 @@ class UpdateManager private constructor(
         hydrated = true
     }
 
-    /** Launch check: every opening, no throttle; failures silent. */
+    /** Launch check: every opening; failures silent. */
     fun autoCheck() {
         scope.launch {
             runCatching {
@@ -326,7 +315,7 @@ class UpdateManager private constructor(
         }
     }
 
-    /** Manual check from Settings: ignores the throttle, reports errors. */
+    /** Manual check from Settings: reports errors. */
     fun checkNow() {
         scope.launch {
             hydrate()
@@ -374,9 +363,7 @@ class UpdateManager private constructor(
     private suspend fun check(manual: Boolean) {
         if (_state.value.checking) return
         _state.update { it.copy(checking = true, error = if (manual) null else it.error) }
-        // The attempt time is stamped up front: the throttle counts
-        // attempts, so a launch on a dead network doesn't re-check
-        // (and re-fail) on every subsequent launch that day.
+        // Stamp the attempt time up front, before the network call.
         store.setStringStateRaw(UPDATE_LAST_CHECK_KEY, System.currentTimeMillis().toString())
         try {
             val rel = parseLatestRelease(JSONObject(httpGet(UPDATE_API_URL)))

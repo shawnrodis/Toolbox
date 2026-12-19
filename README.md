@@ -15,7 +15,7 @@ I built this because I was tired of hunting through separate apps and websites f
 
 ## Download
 
-**Latest release: [v1.3.21](https://github.com/shawnrodis/Toolbox/releases/tag/v1.3.21)** (same-version patch detection in the updater, with a checksum-verified APK download on Android). Older notes are on the [Releases page](https://github.com/shawnrodis/Toolbox/releases).
+**Latest release: [v1.3.21](https://github.com/shawnrodis/Toolbox/releases/tag/v1.3.21)** (same-version patch detection in the updater, with checksum-verified downloads on Android and the web; patched in place to require the exact-version release asset and to record a web download only after it verifies). Older notes are on the [Releases page](https://github.com/shawnrodis/Toolbox/releases).
 
 - **Android:** download `Toolbox_v1.3.21.apk` from the release, open it, and allow installs from your browser or file manager if Android asks. Needs Android 8.0 or newer.
 - **Web:** download [Toolbox_v1.3.21.html](https://github.com/shawnrodis/Toolbox/releases/download/v1.3.21/Toolbox_v1.3.21.html) and open it in any modern browser, or just use it at [shawnrodis.github.io/Toolbox](https://shawnrodis.github.io/Toolbox/). No install, no build step. The same file lives in this repo at `web/Toolbox.html`.

@@ -101,8 +101,8 @@ class MainActivity : ComponentActivity() {
             // tick) — the native syncStartup()/syncApplySchedule() at boot.
             val sync = remember { SyncManager.get(applicationContext, store) }
             LaunchedEffect(Unit) { sync.start() }
-            // v1.2.0: update checker — one throttled (24 h) silent
-            // check per launch window against the GitHub Releases API.
+            // v1.2.0: update checker — a silent check on every
+            // opening against the GitHub Releases API.
             val updates = remember { UpdateManager.get(applicationContext, store) }
             LaunchedEffect(Unit) { updates.autoCheck() }
             val settings by store.settings.collectAsState(initial = AppSettings())
