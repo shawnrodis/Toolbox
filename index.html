@@ -9448,8 +9448,15 @@ function updateLatestKnown() {
 }
 
 async function updateRunCheck(manual) {
-    if (updateChecking) return;
+    // Wait out an in-flight check instead of silently skipping:
+    // callers that download right after need the freshest asset
+    // fingerprint, not one from before a same-version re-upload.
+    for (let i = 0; updateChecking && i < 300; i++) {
+        await new Promise(r => setTimeout(r, 100));
+    }
+    if (updateChecking) return false;
     updateChecking = true;
+    let updateCheckOk = false;
     updateRender();
     try { localStorage.setItem(UPDATE_LS_LAST, String(Date.now())); } catch (e) { /* ignore */ }
     try {
@@ -9459,6 +9466,7 @@ async function updateRunCheck(manual) {
         if (!info) throw new Error('bad response');
         updateLatestCache = info;
         updateError = null;
+        updateCheckOk = true;
         if (typeof diagLog === 'function') diagLog('info', 'update check ok: current v' + toolboxVersion() + ', latest v' + info.version);
         try {
             localStorage.setItem(UPDATE_LS_LATEST, info.version);
@@ -9483,6 +9491,7 @@ async function updateRunCheck(manual) {
     }
     updateChecking = false;
     updateRender();
+    return updateCheckOk;
 }
 
 // Manual check (Settings button): reports failures.
@@ -9635,6 +9644,9 @@ function updateDismissBanner() {
 // works); a normal click is intercepted so the file is fetched,
 // verified and saved, and only then marked as this copy's build.
 async function updateDownloadNow(event) {
+    // Refresh first so verification uses the current asset's
+    // fingerprint even if it was re-uploaded since the last check.
+    await updateRunCheck(true);
     const info = updateLatestKnown();
     // No asset on the release: let the link open the releases page.
     if (!info || !info.htmlUrl) return false;
