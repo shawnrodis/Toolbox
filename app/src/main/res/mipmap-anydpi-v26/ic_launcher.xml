@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive icon (API 26+): dark charcoal background matching the artwork's
-     edges (#3E3B41 sampled from the unified icon), original artwork as the
-     foreground (scaled to 90% of the canvas in the generated PNGs so the
-     centred toolbox survives circle/squircle launcher masks). -->
+<!-- Adaptive icon (API 26+): dark charcoal background layer, artwork tile
+     as the foreground on a transparent 108dp canvas, inset to ~72% of the
+     canvas (60px margin at xxxhdpi) so the tile and toolbox sit inside
+     the 72dp viewport / 66dp safe zone and the launcher mask rounds the
+     edges, with the charcoal background showing in the mask corners.
+     A full-bleed opaque foreground hid the background and clipped the
+     toolbox at the viewport edges. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
     <foreground android:drawable="@mipmap/ic_launcher_foreground" />
