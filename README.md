@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/icon.png" alt="Toolbox app icon" width="120">
+  <img src="assets/icon-readme.png" alt="Toolbox app icon" width="120">
 </p>
 
 # Toolbox
