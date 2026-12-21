@@ -1978,9 +1978,9 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion());
                             </div>
                         </div>
                         <div class="flex items-center gap-2 flex-wrap">
-                            <button onclick="updateCheckNow()" class="px-3 py-1.5 bg-slate-200 dark:bg-zinc-900 hover:bg-slate-300 dark:hover:bg-zinc-800 text-slate-900 dark:text-white rounded-xl font-bold text-xs transition active:scale-95">Check for updates</button>
-                            <button onclick="updateReinstallNow()" class="px-3 py-1.5 bg-slate-200 dark:bg-zinc-900 hover:bg-slate-300 dark:hover:bg-zinc-800 text-slate-900 dark:text-white rounded-xl font-bold text-xs transition active:scale-95">Reinstall / patch</button>
-                            <a id="update-download" href="#" onclick="updateDownloadNow(event)" class="hidden px-3 py-1.5 accent-bg text-white rounded-xl font-bold text-xs shadow-md active:scale-95 transition">Download the new version</a>
+                            <button onclick="updateCheckNow()" class="whitespace-nowrap shrink-0 px-3 py-1.5 bg-slate-200 dark:bg-zinc-900 hover:bg-slate-300 dark:hover:bg-zinc-800 text-slate-900 dark:text-white rounded-xl font-bold text-xs transition active:scale-95">Check for updates</button>
+                            <button onclick="updateReinstallNow()" class="whitespace-nowrap shrink-0 px-3 py-1.5 bg-slate-200 dark:bg-zinc-900 hover:bg-slate-300 dark:hover:bg-zinc-800 text-slate-900 dark:text-white rounded-xl font-bold text-xs transition active:scale-95">Reinstall / patch</button>
+                            <a id="update-download" href="#" onclick="updateDownloadNow(event)" class="whitespace-nowrap shrink-0 hidden px-3 py-1.5 accent-bg text-white rounded-xl font-bold text-xs shadow-md active:scale-95 transition">Download the new version</a>
                             <span id="update-status" class="text-[10px] text-slate-400">Not checked yet</span>
                         </div>
                         <p class="text-[10px] text-slate-400">Downloading verifies the file against the release checksum before saving it — open it once it's saved; your saved data stays in this browser. Reinstall / patch downloads the latest release even when it is the same version — use it to repair a broken copy; it will not downgrade you to an older release.</p>

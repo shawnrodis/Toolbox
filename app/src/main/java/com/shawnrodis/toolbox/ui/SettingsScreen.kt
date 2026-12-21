@@ -224,7 +224,12 @@ private fun SettingsPillButton(
             .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
-        Text(text, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = fg)
+        // Never wrap: in a crowded Row a wrapping pill squeezes to a
+        // narrow column and grows into a giant stretched button.
+        Text(
+            text, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = fg,
+            maxLines = 1, softWrap = false
+        )
     }
 }
 
@@ -1102,6 +1107,8 @@ private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
                 }
             }
         }
+        // Download & install gets its own row: three pills in one Row
+        // overflow a phone-width card and squeeze the accent button.
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SettingsPillButton(
                 palette,
@@ -1113,14 +1120,14 @@ private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
                 text = "Reinstall / patch",
                 enabled = !state.checking && !state.downloading
             ) { installFlow { updates.reinstallNow() } }
-            if ((updateAvailable || patch) && state.apkUrl != null) {
-                SettingsPillButton(
-                    palette,
-                    text = if (state.downloading) "Downloading…" else "Download & install",
-                    accent = true,
-                    enabled = !state.downloading
-                ) { installFlow { updates.downloadUpdate() } }
-            }
+        }
+        if ((updateAvailable || patch) && state.apkUrl != null) {
+            SettingsPillButton(
+                palette,
+                text = if (state.downloading) "Downloading…" else "Download & install",
+                accent = true,
+                enabled = !state.downloading
+            ) { installFlow { updates.downloadUpdate() } }
         }
         if (state.downloading) {
             Text(
