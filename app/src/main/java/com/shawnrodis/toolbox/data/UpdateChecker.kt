@@ -11,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -333,7 +334,11 @@ class UpdateManager private constructor(
      */
     suspend fun reinstallNow(): File? {
         hydrate()
-        check(manual = true)
+        // A failed check must stop here: the persisted release info
+        // may describe an asset that has since been replaced under
+        // the same name, and downloading the new bytes against the
+        // old digest fails verification every time.
+        if (!check(manual = true)) return null
         val st = _state.value
         val latest = st.latestVersion
         if (latest.isNullOrBlank()) return null // failure already reported
@@ -364,13 +369,27 @@ class UpdateManager private constructor(
         return downloadUpdate()
     }
 
-    private suspend fun check(manual: Boolean) {
-        if (_state.value.checking) return
+    /**
+     * Fetches the latest release info. Returns true on success.
+     * The HTTP call runs on IO no matter which dispatcher the caller
+     * is on: Reinstall / patch is launched from Compose (Main), and
+     * a blocking call there dies with NetworkOnMainThreadException,
+     * leaving stale release info (and a stale asset digest) behind.
+     */
+    private suspend fun check(manual: Boolean): Boolean {
+        var waited = 0
+        while (_state.value.checking && waited < 300) {
+            delay(100)
+            waited++
+        }
+        if (_state.value.checking) return false
         _state.update { it.copy(checking = true, error = if (manual) null else it.error) }
         // Stamp the attempt time up front, before the network call.
         store.setStringStateRaw(UPDATE_LAST_CHECK_KEY, System.currentTimeMillis().toString())
         try {
-            val rel = parseLatestRelease(JSONObject(httpGet(UPDATE_API_URL)))
+            val rel = parseLatestRelease(
+                JSONObject(withContext(Dispatchers.IO) { httpGet(UPDATE_API_URL) })
+            )
                 ?: throw IllegalStateException("Unexpected response from GitHub")
             Diagnostics.log(
                 "info",
@@ -411,6 +430,7 @@ class UpdateManager private constructor(
                     error = null
                 )
             }
+            return true
         } catch (e: Exception) {
             Diagnostics.log("error", "update check failed: ${e.message ?: e.javaClass.simpleName}")
             _state.update {
@@ -423,6 +443,7 @@ class UpdateManager private constructor(
                     }
                 )
             }
+            return false
         }
     }
 
@@ -459,7 +480,7 @@ class UpdateManager private constructor(
      * generic "Download failed". (The check worked all along because
      * [autoCheck]/[checkNow] launch on this manager's own IO scope.)
      */
-    suspend fun downloadUpdate(): File? {
+    suspend fun downloadUpdate(retriedAfterMismatch: Boolean = false): File? {
         val url = _state.value.apkUrl
         if (url.isNullOrEmpty()) {
             _state.update { it.copy(downloadError = "No APK was attached to that release.") }
@@ -503,8 +524,24 @@ class UpdateManager private constructor(
                 conn.disconnect()
             }
             if (!digestMatches(_state.value.apkDigest, downloadedSha)) {
-                Diagnostics.log("error", "update download checksum mismatch; install cancelled")
+                val expectedDigest = _state.value.apkDigest
+                Diagnostics.log(
+                    "error",
+                    "update download checksum mismatch; install cancelled " +
+                        "(expected ${expectedDigest?.take(19)}…, got ${downloadedSha.take(12)}…, " +
+                        "${out.length()} bytes)"
+                )
                 out.delete()
+                // The asset may have been replaced under the same name
+                // since the last successful check (same-version patch),
+                // making the stored digest stale. Refresh the release
+                // info once and retry against the fresh digest.
+                if (!retriedAfterMismatch && check(manual = false) &&
+                    _state.value.apkDigest != expectedDigest
+                ) {
+                    Diagnostics.log("info", "release asset changed since last check; retrying download")
+                    return@withContext downloadUpdate(retriedAfterMismatch = true)
+                }
                 _state.update {
                     it.copy(
                         downloading = false,
