@@ -58,7 +58,16 @@ android {
             if (releaseKeystoreFile != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
-            isMinifyEnabled = false
+            // R8 shrink + obfuscate (the extended material icon set
+            // and PdfBox make the unshrunk dex tens of MB). Keep
+            // rules for the JNI/reflection surfaces (ONNX Runtime,
+            // PdfBox, the WorkManager worker whose class name is
+            // stored in WorkManager's database) live in
+            // proguard-rules.pro; the app code itself uses no
+            // reflection or name-based serialization (org.json with
+            // manual keys, string nav routes), so it needs no keeps
+            // beyond the worker.
+            isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
