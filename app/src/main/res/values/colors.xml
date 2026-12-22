@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Adaptive-icon background: sampled from the unified icon artwork's
-         edges (#3E3B41) so the foreground blends seamlessly. -->
-    <color name="ic_launcher_background">#FF3E3B41</color>
+    <!-- Adaptive-icon background: dark charcoal matching the icon
+         artwork's tile (#262A33), so foreground and mask blend. -->
+    <color name="ic_launcher_background">#FF262A33</color>
 </resources>

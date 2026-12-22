@@ -1,11 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive icon (API 26+): dark charcoal background layer, artwork tile
-     as the foreground on a transparent 108dp canvas, inset to 56dp
-     (~52% of the canvas, 78% of the 72dp viewport) so the toolbox itself
-     sits at ~59% of the visible icon, well inside the 66dp safe zone,
-     with charcoal breathing room to the launcher mask on every side.
-     The tile's dark backdrop is flattened to the background charcoal so
-     no inner square edge shows. -->
+<!-- Adaptive icon (API 26+): dark charcoal background layer, flat
+     toolbox-and-wrench artwork as the foreground on a transparent
+     108dp canvas. The artwork spans ~59% of the visible 72dp icon,
+     well inside the 66dp safe zone, with charcoal breathing room to
+     the launcher mask on every side. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
     <foreground android:drawable="@mipmap/ic_launcher_foreground" />
