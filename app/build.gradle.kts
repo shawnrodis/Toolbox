@@ -68,6 +68,7 @@ android {
             // manual keys, string nav routes), so it needs no keeps
             // beyond the worker.
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
