@@ -188,8 +188,11 @@ class WriteCoalescer(
             while (true) {
                 wake.receive()
                 while (true) {
-                    val waitMs = mutex.withLock {
-                        if (pending.isEmpty()) return@withLock -1L
+                    // Null = nothing pending. A negative wait is NOT
+                    // the empty signal: it means the due time already
+                    // passed and the batch must flush now.
+                    val waitMs: Long? = mutex.withLock {
+                        if (pending.isEmpty()) return@withLock null
                         val due = maxOf(
                             nextAttemptAtMs,
                             minOf(
@@ -199,7 +202,7 @@ class WriteCoalescer(
                         )
                         due - System.currentTimeMillis()
                     }
-                    if (waitMs < 0) break
+                    if (waitMs == null) break
                     if (waitMs > 0) {
                         // A new enqueue wakes us to recompute the due
                         // time (debounce extends, max delay caps).
