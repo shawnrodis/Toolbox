@@ -9458,6 +9458,7 @@ const UPDATE_AUTO_INTERVAL_MS = 4 * 60 * 60 * 1000;   // ~every 4 hours while op
 const UPDATE_AUTO_JITTER_MS = 30 * 60 * 1000;
 const UPDATE_AUTO_FAILURE_BASE_MS = 30 * 60 * 1000;   // doubling, capped at cadence
 const UPDATE_AUTO_ATTEMPT_BACKOFF_MS = 24 * 60 * 60 * 1000;
+const UPDATE_WARM_RESUME_RECHECK_MS = 60 * 60 * 1000;  // warm-resume recheck after ~1h
 
 let updateAutoStatus = null;  // deferred / saved / unverified note for banner+Settings
 let updateManualFlow = false; // a manual download is driving; auto stands aside
@@ -9476,6 +9477,15 @@ function updateCheckDelayMs(consecutiveFailures, jitterFraction) {
         backoff = Math.min(UPDATE_AUTO_INTERVAL_MS, backoff * 2);
     }
     return Math.min(UPDATE_AUTO_INTERVAL_MS, backoff) + jitter;
+}
+
+// Warm-resume recheck (mirrors Android): a page kept alive in the
+// background rechecks when it becomes visible again if the last
+// check is over an hour old, instead of waiting out the ~4-hour
+// cadence (whose timer is throttled/frozen while hidden).
+function updateWarmResumeRecheckDue(lastCheckAt, now) {
+    return !lastCheckAt || lastCheckAt <= 0 ||
+        now - lastCheckAt >= UPDATE_WARM_RESUME_RECHECK_MS;
 }
 
 // True when the automatic flow should fetch and apply/save this
@@ -10156,7 +10166,13 @@ function updateInit() {
             });
             document.addEventListener('visibilitychange', () => {
                 if (document.hidden) return;
-                if (updateNextDueAt && Date.now() >= updateNextDueAt) {
+                let lastCheckAt = 0;
+                try {
+                    lastCheckAt = parseInt(
+                        localStorage.getItem(UPDATE_LS_LAST), 10) || 0;
+                } catch (e) { /* ignore */ }
+                if ((updateNextDueAt && Date.now() >= updateNextDueAt) ||
+                    updateWarmResumeRecheckDue(lastCheckAt, Date.now())) {
                     updatePeriodicTick();
                 } else {
                     // A build deferred only by being hidden can go now.
