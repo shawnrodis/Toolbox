@@ -8,11 +8,9 @@ import com.shawnrodis.toolbox.data.UPDATE_PROMPT_BACKOFF_MS
 import com.shawnrodis.toolbox.data.autoDownloadDeferredReason
 import com.shawnrodis.toolbox.data.autoUpdateWanted
 import com.shawnrodis.toolbox.data.changelogExcerpt
-import com.shawnrodis.toolbox.data.isQuietHours
 import com.shawnrodis.toolbox.data.parseLatestRelease
 import com.shawnrodis.toolbox.data.updateCheckDelayMs
 import org.json.JSONObject
-import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -159,29 +157,7 @@ class V1322AutoUpdateTest {
         assertNull(reason(batteryPercent = -1))
     }
 
-    // ------------------------------------------------------- quiet / notes
-
-    @Test
-    fun quietHours_shiftWindowEastern() {
-        fun at(iso: String) = isQuietHours(Instant.parse(iso).toEpochMilli())
-        // Thu 2026-12-24 18:00Z = 1:00 PM EST, inside Tue-Sat 12:30-21:00.
-        assertTrue(at("2026-12-24T18:00:00Z"))
-        // Thu 12:29 PM EST: just before the shift.
-        assertFalse(at("2026-12-24T17:29:00Z"))
-        // Thu 9:00 PM EST: shift over.
-        assertFalse(at("2026-12-25T02:00:00Z"))
-        // Thu 8:59 PM EST: still quiet.
-        assertTrue(at("2026-12-25T01:59:00Z"))
-        // Mon 2026-12-28 1:00 PM EST: not a shift day.
-        assertFalse(at("2026-12-28T18:00:00Z"))
-        // Sun 2026-12-27 1:00 PM EST: not a shift day.
-        assertFalse(at("2026-12-27T18:00:00Z"))
-        // Sat 2026-12-26 1:00 PM EST: shift day.
-        assertTrue(at("2026-12-26T18:00:00Z"))
-        // Summer (EDT, UTC-4): Tue 2026-07-07 16:30Z = 12:30 PM EDT.
-        assertTrue(at("2026-07-07T16:30:00Z"))
-        assertFalse(at("2026-07-07T16:29:00Z"))
-    }
+    // ------------------------------------------------------- notes
 
     @Test
     fun changelogExcerpt_stripsMarkdownAndCaps() {

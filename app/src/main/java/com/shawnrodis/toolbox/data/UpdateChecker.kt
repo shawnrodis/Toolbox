@@ -25,9 +25,6 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
-import java.time.Instant
-import java.time.ZoneId
-import java.time.ZonedDateTime
 import kotlin.random.Random
 
 /**
@@ -290,25 +287,6 @@ fun autoDownloadDeferredReason(
     batterySaver -> "waiting for Battery Saver to turn off"
     batteryPercent in 0..15 && !charging -> "waiting for the battery to charge"
     else -> null
-}
-
-/**
- * Quiet hours (Shawn, 2026-12-24): the automatic install prompt —
- * the one interrupting step — is deferred during his Tue-Sat
- * 12:30-21:00 America/New_York shift and while fullscreen, and
- * presented at the next idle moment instead. Downloading and
- * verifying in the background are not deferred — they are silent
- * and steal no focus; only the prompt/restart waits. Manual
- * buttons bypass this entirely.
- */
-fun isQuietHours(epochMs: Long): Boolean {
-    val t = ZonedDateTime.ofInstant(
-        Instant.ofEpochMilli(epochMs), ZoneId.of("America/New_York")
-    )
-    // DayOfWeek: MONDAY=1 .. SUNDAY=7; shift is Tuesday..Saturday.
-    if (t.dayOfWeek.value !in 2..6) return false
-    val minutes = t.hour * 60 + t.minute
-    return minutes in (12 * 60 + 30) until (21 * 60)
 }
 
 /**
@@ -783,11 +761,12 @@ class UpdateManager private constructor(
             }
             return false
         }
-        // No staged rollout (Shawn, 2026-12-24): a wanted build
+        // No staged rollout and no schedule wait: a wanted build
         // downloads and verifies as soon as it is detected, even
-        // during fullscreen or his shift — that work is silent and
-        // steals no focus. Only the system install prompt (the
-        // focus-stealing step) waits, in presentInstaller.
+        // during fullscreen — that work is silent and steals no
+        // focus. Only the system install prompt (the
+        // focus-stealing step) waits out fullscreen, in
+        // presentInstaller.
         if (!canInstall()) {
             // Never auto-open system Settings; the banner/Settings
             // manual flow is where the user grants this once.
@@ -892,19 +871,15 @@ class UpdateManager private constructor(
             Diagnostics.log("info", "auto-update: verified build waiting for next opening")
             return false
         }
-        // Quiet restart: never interrupt fullscreen or Shawn's
-        // Tue-Sat 12:30-21:00 ET shift with the install prompt;
-        // the verified build waits for the next idle moment.
-        val quiet = isQuietHours(System.currentTimeMillis())
-        if (quiet || fullscreenProvider()) {
+        // The only prompt deferral: never interrupt a
+        // fullscreen app with the install prompt. No schedule
+        // wait — at any hour the verified build presents as
+        // soon as fullscreen ends.
+        if (fullscreenProvider()) {
             _state.update {
                 it.copy(
                     autoStatus = "Update downloaded and verified — " +
-                        if (quiet) {
-                            "waiting until after your shift (9:00 PM ET) to install"
-                        } else {
-                            "waiting until you leave fullscreen to install"
-                        }
+                        "waiting until you leave fullscreen to install"
                 )
             }
             return true

@@ -76,8 +76,8 @@ function makeDocument(currentVersion, anchors) {
     };
 }
 
-// Fixed clock: Mon 2026-12-28 15:00Z = 10:00 AM EST, outside quiet
-// hours, so auto-apply tests never depend on when they run.
+// Fixed clock: Mon 2026-12-28 15:00Z, so auto-apply tests
+// never depend on when they run.
 const FIXED_NOW = Date.parse('2026-12-28T15:00:00Z');
 class FakeDate extends Date {
     constructor(...args) { super(...(args.length ? args : [FIXED_NOW])); }
@@ -122,7 +122,7 @@ function makeDevice({ seed = {}, current = '1.2.0', fetchImpl, hosted = false })
         ' updateAssetFingerprint, updateRunCheck, updateDownloadNow,' +
         ' updateReinstallNow, updateCheckNow, updateDismissBanner, toolboxVersion,' +
         ' updateCheckDelayMs, updateAutoWanted, updateAutoDeferredReason,' +
-        ' updateQuietHours, updateDownloadDeferredReason,' +
+        ' updateDownloadDeferredReason,' +
         ' updateApplyDeferredReason, updateChangelogExcerpt,' +
         ' updateIsHostedPages, updateMaybeAutoApply };'
     );
@@ -403,7 +403,7 @@ console.log('U7: verified download (size + SHA-256 vs fingerprint)');
 }
 
 // ---------------------------------------------------------------- U8
-console.log('U8: automatic scheduling / decision / quiet (v1.3.22)');
+console.log('U8: automatic scheduling / decision (v1.3.22)');
 {
     const d = makeDevice({ fetchImpl: async () => jsonRes(FIXTURE) });
     const delay = d.api.updateCheckDelayMs;
@@ -425,27 +425,20 @@ console.log('U8: automatic scheduling / decision / quiet (v1.3.22)');
         d.api.updateAutoWanted('1.2.0', info, null, null, null,
             info.fingerprint, FIXED_NOW - 25 * 3600e3, FIXED_NOW));
     const reason = d.api.updateAutoDeferredReason;
-    check('deferred: hidden/fullscreen/quiet/save-data/2g/low battery',
+    check('deferred: hidden/fullscreen/save-data/2g/low battery',
         !!reason({ hidden: true }) && !!reason({ fullscreen: true }) &&
-        !!reason({ quiet: true }) && !!reason({ saveData: true }) &&
+        !!reason({ saveData: true }) &&
         !!reason({ effectiveType: '2g' }) &&
         !!reason({ batteryLevel: 0.1, charging: false }));
     check('not deferred: visible, charged or unknown battery',
         reason({}) === null &&
         reason({ batteryLevel: 0.1, charging: true }) === null &&
         reason({ batteryLevel: null }) === null);
-    const q = iso => d.api.updateQuietHours(new Date(iso));
-    check('quiet hours Tue-Sat 12:30-21:00 ET',
-        q('2026-12-24T18:00:00Z') === true &&   // Thu 1 PM EST
-        q('2026-12-24T17:29:00Z') === false &&  // Thu 12:29 PM
-        q('2026-12-25T02:00:00Z') === false &&  // Thu 9 PM
-        q('2026-12-28T18:00:00Z') === false &&  // Mon 1 PM
-        q('2026-12-26T18:00:00Z') === true);    // Sat 1 PM
-    check('fullscreen/quiet defer only applying, never downloading',
-        d.api.updateDownloadDeferredReason({ fullscreen: true, quiet: true }) === null &&
+    check('fullscreen defers only applying, never downloading; no schedule wait',
+        d.api.updateDownloadDeferredReason({ fullscreen: true }) === null &&
         !!d.api.updateApplyDeferredReason({ fullscreen: true }) &&
-        !!d.api.updateApplyDeferredReason({ quiet: true }) &&
-        d.api.updateApplyDeferredReason({}) === null);
+        d.api.updateApplyDeferredReason({}) === null &&
+        d.api.updateAutoDeferredReason({}) === null);
     check('changelog excerpt strips markdown',
         d.api.updateChangelogExcerpt("## What's new\n**Faster** [sync](https://x).") ===
             "What's new Faster sync.");
