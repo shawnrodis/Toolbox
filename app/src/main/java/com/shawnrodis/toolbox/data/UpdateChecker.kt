@@ -281,6 +281,16 @@ const val UPDATE_WARM_RESUME_RECHECK_MS = 60L * 60 * 1000
  * check is at least [UPDATE_WARM_RESUME_RECHECK_MS] old. A clock
  * that moved backwards is never due.
  */
+fun updatingBannerText(
+    downloading: Boolean, latestVersion: String?,
+    downloadPercent: Int, autoStatus: String?
+): String? = when {
+    downloading -> "Updating to v${latestVersion ?: ""} — downloading" +
+        if (downloadPercent >= 0) " $downloadPercent%" else "…"
+    autoStatus != null -> autoStatus
+    else -> null
+}
+
 fun warmResumeRecheckDue(lastCheckAtMs: Long, nowMs: Long): Boolean =
     lastCheckAtMs <= 0 || nowMs - lastCheckAtMs >= UPDATE_WARM_RESUME_RECHECK_MS
 

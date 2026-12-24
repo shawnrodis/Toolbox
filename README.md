@@ -40,6 +40,8 @@ Most tools can share results or export them as JPG or PDF.
 
 ## Updates
 
+**Patched (2026-12-24):** v1.3.22 re-uploaded again. Updating is now visible on every screen, not just Home: a banner shows download progress and any waiting/deferred state inside tools too. Diagnostics carries the fleet update line.
+
 **Patched (2026-12-24):** v1.3.22 re-uploaded again. On Android, Square Pic and the PDF Tools image preview now decode photos sampled near the size they actually use instead of full size — a 50 MP photo is held at about 50 MB for Square Pic's 2048×2048 export (export size and PNG unchanged, EXIF rotation preserved) and about 12 MB for a PDF Tools preview, instead of about 200 MB either way. Returning to Toolbox after it sat in the background now rechecks for updates when the last check is over an hour old, in both editions, instead of waiting out the few-hours cadence. The arm64 Android build also no longer offers itself a same-version universal APK that Android would refuse to install over the split build, which could otherwise re-download in a loop.
 
 **Patched (2026-12-24):** v1.3.22 re-uploaded again with the restart deferral removed in both editions — a detected update now downloads, verifies, and presents/reloads right away. The only remaining prompt/reload deferral is fullscreen (the silent download still proceeds during a game). Note: a build installed before this patch still applies its old deferral to this one update — use Settings > App updates to install it immediately, after which no deferral applies.

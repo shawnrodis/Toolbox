@@ -1189,11 +1189,11 @@ private fun DiagnosticsCard(store: AppStore, palette: SettingsPalette, diagnosti
         val version = updates.currentVersion()
         val at = updateState.lastCheckAtMs
         val whenText = if (at > 0) {
-            java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.US)
+            java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
                 .format(java.util.Date(at))
         } else "never"
         val result = updateState.lastCheckResult ?: "no result yet"
-        "Toolbox v$version · last update check $whenText · $result"
+        "fleet: Toolbox v$version role=android last-update-check=$whenText result=$result (installed v$version)"
     }
 
     SettingsCard(palette) {

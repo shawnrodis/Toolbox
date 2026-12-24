@@ -14,6 +14,12 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -42,6 +48,7 @@ import com.shawnrodis.toolbox.data.Diagnostics
 import com.shawnrodis.toolbox.data.accentColor
 import com.shawnrodis.toolbox.data.SyncManager
 import com.shawnrodis.toolbox.data.UpdateManager
+import com.shawnrodis.toolbox.data.updatingBannerText
 import com.shawnrodis.toolbox.tools.CurrencyScreen
 import com.shawnrodis.toolbox.tools.FlightTrackerContent
 import com.shawnrodis.toolbox.tools.FlightTrackerScreen
@@ -192,6 +199,30 @@ class MainActivity : ComponentActivity() {
                             ToolboxApp(store, settings)
                             // Source #toast overlay (top-centre pill).
                             InAppToastHost()
+                            // Visible updating banner on every screen
+                            // (2026-12-24 patch): the Home banner alone
+                            // meant updating was invisible inside a tool.
+                            val updateState by updates.state.collectAsState()
+                            val updatingText = updatingBannerText(
+                                updateState.downloading, updateState.latestVersion,
+                                updateState.downloadPercent, updateState.autoStatus
+                            )
+                            if (updatingText != null) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.TopCenter
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 48.dp, start = 16.dp, end = 16.dp)
+                                            .background(
+                                                accentColor(settings),
+                                                RoundedCornerShape(20.dp)
+                                            )
+                                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    ) { Text(updatingText, color = Color.White) }
+                                }
+                            }
                         }
                     }
                 }
