@@ -272,8 +272,10 @@ fun autoDownloadDeferredReason(
  * Quiet hours (Shawn, 2026-12-24): the automatic install prompt —
  * the one interrupting step — is deferred during his Tue-Sat
  * 12:30-21:00 America/New_York shift and while fullscreen, and
- * presented at the next idle moment instead. Downloading in the
- * background is not deferred; manual buttons bypass this entirely.
+ * presented at the next idle moment instead. Downloading and
+ * verifying in the background are not deferred — they are silent
+ * and steal no focus; only the prompt/restart waits. Manual
+ * buttons bypass this entirely.
  */
 fun isQuietHours(epochMs: Long): Boolean {
     val t = ZonedDateTime.ofInstant(
@@ -283,20 +285,6 @@ fun isQuietHours(epochMs: Long): Boolean {
     if (t.dayOfWeek.value !in 2..6) return false
     val minutes = t.hour * 60 + t.minute
     return minutes in (12 * 60 + 30) until (21 * 60)
-}
-
-/** Staged rollout: automatic installs wait ~1 hour after a release
- *  (or same-version re-upload) lands; manual buttons bypass. */
-const val UPDATE_STAGED_ROLLOUT_MS = 60L * 60 * 1000
-
-fun stagedRolloutReady(releaseAtMs: Long, nowMs: Long): Boolean =
-    releaseAtMs <= 0L || nowMs - releaseAtMs >= UPDATE_STAGED_ROLLOUT_MS
-
-/** ISO-8601 instant (GitHub timestamps) to epoch ms; 0 if unparsable. */
-fun parseIsoMs(iso: String?): Long = try {
-    if (iso.isNullOrBlank()) 0L else Instant.parse(iso.trim()).toEpochMilli()
-} catch (e: Exception) {
-    0L
 }
 
 /**
@@ -322,7 +310,6 @@ data class LatestRelease(
     val releasePageUrl: String?,
     val apkFingerprint: String? = null, // name|size|updated_at|digest of the APK asset
     val apkDigest: String? = null,       // GitHub "sha256:<hex>" digest, when reported
-    val releaseAtMs: Long = 0L,          // max(published_at, APK updated_at), staged rollout
     val changelog: String = ""           // plain-text excerpt of the release body
 )
 
@@ -342,7 +329,6 @@ fun parseLatestRelease(json: JSONObject): LatestRelease? {
     var html: String? = null
     var apkFingerprint: String? = null
     var apkDigest: String? = null
-    var apkUpdatedAtMs = 0L
     val assets = json.optJSONArray("assets")
     if (assets != null) {
         for (i in 0 until assets.length()) {
@@ -359,7 +345,6 @@ fun parseLatestRelease(json: JSONObject): LatestRelease? {
                     updatedAt = a.optString("updated_at"),
                     digest = a.optString("digest")
                 )
-                apkUpdatedAtMs = parseIsoMs(a.optString("updated_at"))
             }
             if (html == null && name == "Toolbox_v$version.html") html = url
         }
@@ -371,7 +356,6 @@ fun parseLatestRelease(json: JSONObject): LatestRelease? {
         releasePageUrl = json.optString("html_url").ifEmpty { null },
         apkFingerprint = apkFingerprint,
         apkDigest = apkDigest,
-        releaseAtMs = maxOf(parseIsoMs(json.optString("published_at")), apkUpdatedAtMs),
         changelog = changelogExcerpt(json.optString("body"))
     )
 }
@@ -424,7 +408,6 @@ class UpdateManager private constructor(
     @Volatile private var memoryBackoffUntil = 0L
     @Volatile private var lastAutoAttemptFp: String? = null
     @Volatile private var lastAutoAttemptAt = 0L
-    @Volatile private var latestReleaseAtMs = 0L
     @Volatile private var rollbackFile: File? = null
 
     /** Set by MainActivity: true while the app is fullscreen. The
@@ -748,24 +731,17 @@ class UpdateManager private constructor(
             // rollback message stays until the next wanted build.
             val status = _state.value.autoStatus
             if (status != null && (status.contains("waiting") ||
-                    status.contains("staged") || status.contains("ready to fetch"))
+                    status.contains("ready to fetch"))
             ) {
                 _state.update { it.copy(autoStatus = null) }
             }
             return false
         }
-        // Staged rollout: automatic installs wait ~1 hour after the
-        // release/re-upload lands. Manual buttons bypass this.
-        if (!stagedRolloutReady(latestReleaseAtMs, System.currentTimeMillis())) {
-            _state.update {
-                it.copy(
-                    autoStatus = "Toolbox v${st.latestVersion} is out — " +
-                        "automatic update is staged for about an hour " +
-                        "after release (manual update works now)"
-                )
-            }
-            return true
-        }
+        // No staged rollout (Shawn, 2026-12-24): a wanted build
+        // downloads and verifies as soon as it is detected, even
+        // during fullscreen or his shift — that work is silent and
+        // steals no focus. Only the system install prompt (the
+        // focus-stealing step) waits, in presentInstaller.
         if (!canInstall()) {
             // Never auto-open system Settings; the banner/Settings
             // manual flow is where the user grants this once.
@@ -1038,7 +1014,6 @@ class UpdateManager private constructor(
                 "info",
                 "update check ok: current v${currentVersion()}, latest v${rel.version}"
             )
-            latestReleaseAtMs = rel.releaseAtMs
             // One batched transaction for all check bookkeeping.
             val bookkeeping = mutableMapOf(
                 UPDATE_LATEST_VERSION_KEY to rel.version,

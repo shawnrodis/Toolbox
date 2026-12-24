@@ -7,12 +7,9 @@ import com.shawnrodis.toolbox.data.UPDATE_AUTO_JITTER_MS
 import com.shawnrodis.toolbox.data.UPDATE_PROMPT_BACKOFF_MS
 import com.shawnrodis.toolbox.data.autoDownloadDeferredReason
 import com.shawnrodis.toolbox.data.autoUpdateWanted
-import com.shawnrodis.toolbox.data.UPDATE_STAGED_ROLLOUT_MS
 import com.shawnrodis.toolbox.data.changelogExcerpt
 import com.shawnrodis.toolbox.data.isQuietHours
-import com.shawnrodis.toolbox.data.parseIsoMs
 import com.shawnrodis.toolbox.data.parseLatestRelease
-import com.shawnrodis.toolbox.data.stagedRolloutReady
 import com.shawnrodis.toolbox.data.updateCheckDelayMs
 import org.json.JSONObject
 import java.time.Instant
@@ -162,7 +159,7 @@ class V1322AutoUpdateTest {
         assertNull(reason(batteryPercent = -1))
     }
 
-    // ------------------------------------------------- quiet / staged / notes
+    // ------------------------------------------------------- quiet / notes
 
     @Test
     fun quietHours_shiftWindowEastern() {
@@ -187,16 +184,6 @@ class V1322AutoUpdateTest {
     }
 
     @Test
-    fun stagedRollout_waitsAboutAnHour() {
-        val released = 1_800_000_000_000L
-        assertFalse(stagedRolloutReady(released, released))
-        assertFalse(stagedRolloutReady(released, released + UPDATE_STAGED_ROLLOUT_MS - 1))
-        assertTrue(stagedRolloutReady(released, released + UPDATE_STAGED_ROLLOUT_MS))
-        // Unknown release time never blocks.
-        assertTrue(stagedRolloutReady(0L, released))
-    }
-
-    @Test
     fun changelogExcerpt_stripsMarkdownAndCaps() {
         assertEquals(
             "What's new Faster sync and a fix.",
@@ -210,20 +197,16 @@ class V1322AutoUpdateTest {
     }
 
     @Test
-    fun parse_releaseTimeAndChangelog() {
+    fun parse_changelog() {
         val rel = parseLatestRelease(
             JSONObject(
-                """{"tag_name": "v1.3.22", "published_at": "2026-12-24T06:00:00Z",
+                """{"tag_name": "v1.3.22",
                     "body": "## Notes\nAutomatic updates.",
                     "assets": [{"name": "Toolbox_v1.3.22.apk", "size": 10,
                       "updated_at": "2026-12-24T07:30:00Z", "digest": "sha256:abc",
                       "browser_download_url": "https://example.com/Toolbox_v1.3.22.apk"}]}"""
             )
         )!!
-        // Re-upload time wins over publish time for the staged wait.
-        assertEquals(parseIsoMs("2026-12-24T07:30:00Z"), rel.releaseAtMs)
         assertEquals("Notes Automatic updates.", rel.changelog)
-        assertEquals(0L, parseIsoMs("not a date"))
-        assertEquals(0L, parseIsoMs(null))
     }
 }

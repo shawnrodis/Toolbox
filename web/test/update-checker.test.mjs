@@ -122,7 +122,8 @@ function makeDevice({ seed = {}, current = '1.2.0', fetchImpl, hosted = false })
         ' updateAssetFingerprint, updateRunCheck, updateDownloadNow,' +
         ' updateReinstallNow, updateCheckNow, updateDismissBanner, toolboxVersion,' +
         ' updateCheckDelayMs, updateAutoWanted, updateAutoDeferredReason,' +
-        ' updateQuietHours, updateStagedReady, updateChangelogExcerpt,' +
+        ' updateQuietHours, updateDownloadDeferredReason,' +
+        ' updateApplyDeferredReason, updateChangelogExcerpt,' +
         ' updateIsHostedPages, updateMaybeAutoApply };'
     );
     device.api = factory(localStorage, document, fetchStub, urlStub,
@@ -402,7 +403,7 @@ console.log('U7: verified download (size + SHA-256 vs fingerprint)');
 }
 
 // ---------------------------------------------------------------- U8
-console.log('U8: automatic scheduling / decision / quiet / staged (v1.3.22)');
+console.log('U8: automatic scheduling / decision / quiet (v1.3.22)');
 {
     const d = makeDevice({ fetchImpl: async () => jsonRes(FIXTURE) });
     const delay = d.api.updateCheckDelayMs;
@@ -440,10 +441,11 @@ console.log('U8: automatic scheduling / decision / quiet / staged (v1.3.22)');
         q('2026-12-25T02:00:00Z') === false &&  // Thu 9 PM
         q('2026-12-28T18:00:00Z') === false &&  // Mon 1 PM
         q('2026-12-26T18:00:00Z') === true);    // Sat 1 PM
-    check('staged rollout waits ~1h, unknown time never blocks',
-        d.api.updateStagedReady(FIXED_NOW, FIXED_NOW) === false &&
-        d.api.updateStagedReady(FIXED_NOW - 3600e3, FIXED_NOW) === true &&
-        d.api.updateStagedReady(0, FIXED_NOW) === true);
+    check('fullscreen/quiet defer only applying, never downloading',
+        d.api.updateDownloadDeferredReason({ fullscreen: true, quiet: true }) === null &&
+        !!d.api.updateApplyDeferredReason({ fullscreen: true }) &&
+        !!d.api.updateApplyDeferredReason({ quiet: true }) &&
+        d.api.updateApplyDeferredReason({}) === null);
     check('changelog excerpt strips markdown',
         d.api.updateChangelogExcerpt("## What's new\n**Faster** [sync](https://x).") ===
             "What's new Faster sync.");
