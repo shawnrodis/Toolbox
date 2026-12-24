@@ -9494,25 +9494,6 @@ function updateAutoWanted(current, info, dismissed, installedFp,
     return true;
 }
 
-// Quiet hours (Shawn, 2026-12-24): the automatic apply/reload is
-// deferred during his Tue-Sat 12:30-21:00 America/New_York shift
-// and while fullscreen, and happens at the next idle moment.
-// Manual buttons bypass this entirely.
-function updateQuietHours(date) {
-    try {
-        const parts = new Intl.DateTimeFormat('en-US', {
-            timeZone: 'America/New_York', weekday: 'short',
-            hour: 'numeric', minute: 'numeric', hourCycle: 'h23'
-        }).formatToParts(date || new Date());
-        const get = t => (parts.find(x => x.type === t) || {}).value;
-        if (['Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday')) < 0) {
-            return false;
-        }
-        const minutes = parseInt(get('hour'), 10) * 60 + parseInt(get('minute'), 10);
-        return minutes >= 12 * 60 + 30 && minutes < 21 * 60;
-    } catch (e) { return false; }
-}
-
 // Short plain-text excerpt of a release body for the after-update note.
 function updateChangelogExcerpt(body, maxChars) {
     let out = String(body || '');
@@ -9528,12 +9509,12 @@ function updateChangelogExcerpt(body, maxChars) {
 let updateChangelogNote = null; // dismissible after-update note
 
 // Why an automatic download should wait, or null to go ahead.
-// Fullscreen and quiet hours are NOT here: downloading and
-// verifying are silent and steal no focus, so they proceed even
-// during a fullscreen game or Shawn's shift. Only the apply step
-// (reload / save prompt — the focus-stealing part) waits for a
-// safe moment; see updateApplyDeferredReason. Manual downloads
-// ignore all of this entirely.
+// Fullscreen is NOT here: downloading and verifying are silent
+// and steal no focus, so they proceed even during a fullscreen
+// game. Only the apply step (reload / save prompt — the
+// focus-stealing part) waits out fullscreen; see
+// updateApplyDeferredReason. No schedule wait anywhere.
+// Manual downloads ignore all of this entirely.
 function updateDownloadDeferredReason(env) {
     if (env.hidden) return 'waiting until Toolbox is visible again';
     if (env.saveData) return 'waiting for Data Saver to turn off';
@@ -9550,7 +9531,6 @@ function updateDownloadDeferredReason(env) {
 function updateApplyDeferredReason(env) {
     if (env.hidden) return 'waiting until Toolbox is visible again';
     if (env.fullscreen) return 'waiting until you leave fullscreen to update';
-    if (env.quiet) return 'waiting until after your shift (9:00 PM ET) to update';
     return null;
 }
 
@@ -9558,8 +9538,8 @@ function updateAutoDeferredReason(env) {
     return updateDownloadDeferredReason(env) || updateApplyDeferredReason(env);
 }
 
-// A verified build downloaded during fullscreen/quiet hours, held
-// in memory until the apply step gets a safe moment.
+// A verified build downloaded during fullscreen, held in
+// memory until the apply step gets a safe moment.
 let updateHeldVerified = null;
 
 // Only the hosted Pages copy can reload into the new version in
@@ -9873,14 +9853,14 @@ async function updateMaybeAutoApply() {
             battery = await navigator.getBattery();
         }
     } catch (e) { /* battery unknown: never defers */ }
-    // No staged rollout (Shawn, 2026-12-24): download and verify
-    // as soon as a build is detected, even in fullscreen or during
-    // his shift — silent, no focus steal. Only applying waits.
+    // No staged rollout and no schedule wait: download and
+    // verify as soon as a build is detected, even in
+    // fullscreen — silent, no focus steal. Only applying
+    // waits out fullscreen.
     const conn = (typeof navigator !== 'undefined' && navigator.connection) || {};
     const env = {
         hidden: !!document.hidden,
         fullscreen: !!document.fullscreenElement,
-        quiet: updateQuietHours(new Date()),
         saveData: !!conn.saveData,
         effectiveType: conn.effectiveType || '',
         batteryLevel: battery ? battery.level : null,
@@ -9913,12 +9893,11 @@ async function updateMaybeAutoApply() {
         }
         const applyReason = updateApplyDeferredReason({
             hidden: !!document.hidden,
-            fullscreen: !!document.fullscreenElement,
-            quiet: updateQuietHours(new Date())
+            fullscreen: !!document.fullscreenElement
         });
         if (applyReason) {
-            // Downloaded and verified during fullscreen/quiet
-            // hours; hold it and apply at the next safe moment
+            // Downloaded and verified during fullscreen; hold
+            // it and apply when fullscreen ends
             // (fullscreenchange / visibility / periodic re-test).
             updateHeldVerified = { fingerprint: info.fingerprint, verified: verified };
             updateAutoStatus = 'Toolbox v' + info.version +
