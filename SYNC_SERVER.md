@@ -98,7 +98,7 @@ Response:
     },
     "toolbox_dark": {
       "value": "dark",
-      "updated_at": "2026-01-15T12:30:00.000Z"
+      "updated_at": "2026-01-15T09:15:00.000Z"
     }
   }
 }
