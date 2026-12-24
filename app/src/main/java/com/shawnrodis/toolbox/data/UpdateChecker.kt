@@ -479,14 +479,19 @@ class UpdateManager private constructor(
             installed = pending
             justInstalledFp = pending
             if (dismissedPatch == pending) dismissedPatch = null
-            store.setStringStateRaw(UPDATE_INSTALLED_FINGERPRINT_KEY, pending)
-            store.setStringStateRaw(UPDATE_DISMISSED_PATCH_KEY, dismissedPatch ?: "")
-            store.setStringStateRaw(UPDATE_PENDING_FINGERPRINT_KEY, "")
-            store.setStringStateRaw(UPDATE_PENDING_SINCE_KEY, "")
-            // Arm the first-launch crash watch for this exact build;
-            // startAutoUpdate counts launches until one stays healthy.
-            store.setStringStateRaw(UPDATE_FIRST_LAUNCH_FP_KEY, pending)
-            store.setStringStateRaw(UPDATE_FIRST_LAUNCH_ATTEMPTS_KEY, "0")
+            // One batched transaction for all promotion bookkeeping.
+            // (First-launch crash watch armed here; startAutoUpdate
+            // counts crashes until one launch stays healthy.)
+            store.setStringStatesRaw(
+                mapOf(
+                    UPDATE_INSTALLED_FINGERPRINT_KEY to pending,
+                    UPDATE_DISMISSED_PATCH_KEY to (dismissedPatch ?: ""),
+                    UPDATE_PENDING_FINGERPRINT_KEY to "",
+                    UPDATE_PENDING_SINCE_KEY to "",
+                    UPDATE_FIRST_LAUNCH_FP_KEY to pending,
+                    UPDATE_FIRST_LAUNCH_ATTEMPTS_KEY to "0"
+                )
+            )
             Diagnostics.log(
                 "info", "auto-update installed: Toolbox v${currentVersion()}"
             )
@@ -769,12 +774,13 @@ class UpdateManager private constructor(
             }
             return false
         }
+        val battery = batteryIntent()
         val deferredReason = autoDownloadDeferredReason(
             metered = isMeteredConnection(),
             dataSaver = isDataSaverOn(),
             batterySaver = isBatterySaverOn(),
-            batteryPercent = batteryPercent(),
-            charging = isCharging()
+            batteryPercent = batteryPercent(battery),
+            charging = isCharging(battery)
         )
         if (deferredReason != null) {
             _state.update {
@@ -834,15 +840,15 @@ class UpdateManager private constructor(
         null
     }
 
-    private fun batteryPercent(): Int {
-        val intent = batteryIntent() ?: return -1
+    private fun batteryPercent(intent: Intent?): Int {
+        if (intent == null) return -1
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
         return if (level >= 0 && scale > 0) level * 100 / scale else -1
     }
 
-    private fun isCharging(): Boolean {
-        val status = batteryIntent()
+    private fun isCharging(intent: Intent?): Boolean {
+        val status = intent
             ?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         return status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
@@ -927,10 +933,13 @@ class UpdateManager private constructor(
                     memoryBackoffUntil =
                         System.currentTimeMillis() + UPDATE_PROMPT_BACKOFF_MS
                     scope.launch {
-                        store.setStringStateRaw(UPDATE_PROMPT_BACKOFF_FP_KEY, fp)
-                        store.setStringStateRaw(
-                            UPDATE_PROMPT_BACKOFF_UNTIL_KEY,
-                            (System.currentTimeMillis() + UPDATE_PROMPT_BACKOFF_MS).toString()
+                        store.setStringStatesRaw(
+                            mapOf(
+                                UPDATE_PROMPT_BACKOFF_FP_KEY to fp,
+                                UPDATE_PROMPT_BACKOFF_UNTIL_KEY to
+                                    (System.currentTimeMillis() +
+                                        UPDATE_PROMPT_BACKOFF_MS).toString()
+                            )
                         )
                     }
                 }
@@ -1029,17 +1038,21 @@ class UpdateManager private constructor(
                 "info",
                 "update check ok: current v${currentVersion()}, latest v${rel.version}"
             )
-            store.setStringStateRaw(UPDATE_LATEST_VERSION_KEY, rel.version)
-            store.setStringStateRaw(UPDATE_APK_URL_KEY, rel.apkUrl ?: "")
-            store.setStringStateRaw(UPDATE_HTML_URL_KEY, rel.htmlUrl ?: "")
-            store.setStringStateRaw(UPDATE_RELEASE_URL_KEY, rel.releasePageUrl ?: "")
-            store.setStringStateRaw(UPDATE_LATEST_FINGERPRINT_KEY, rel.apkFingerprint ?: "")
-            store.setStringStateRaw(UPDATE_LATEST_DIGEST_KEY, rel.apkDigest ?: "")
             latestReleaseAtMs = rel.releaseAtMs
+            // One batched transaction for all check bookkeeping.
+            val bookkeeping = mutableMapOf(
+                UPDATE_LATEST_VERSION_KEY to rel.version,
+                UPDATE_APK_URL_KEY to (rel.apkUrl ?: ""),
+                UPDATE_HTML_URL_KEY to (rel.htmlUrl ?: ""),
+                UPDATE_RELEASE_URL_KEY to (rel.releasePageUrl ?: ""),
+                UPDATE_LATEST_FINGERPRINT_KEY to (rel.apkFingerprint ?: ""),
+                UPDATE_LATEST_DIGEST_KEY to (rel.apkDigest ?: "")
+            )
             if (rel.apkFingerprint != null) {
-                store.setStringStateRaw(UPDATE_CHANGELOG_KEY, rel.changelog)
-                store.setStringStateRaw(UPDATE_CHANGELOG_FOR_FP_KEY, rel.apkFingerprint)
+                bookkeeping[UPDATE_CHANGELOG_KEY] = rel.changelog
+                bookkeeping[UPDATE_CHANGELOG_FOR_FP_KEY] = rel.apkFingerprint
             }
+            store.setStringStatesRaw(bookkeeping)
             // Baseline: the first same-version check with patch
             // detection records the current asset as this install's
             // fingerprint (a patch shipped before that check cannot be

@@ -347,10 +347,13 @@ fun DesktopShell(
 
     var clockText by remember { mutableStateOf("--:--") }
     LaunchedEffect(Unit) {
-        // Source updateDesktopClock(): "h:mm AM/PM", ticking.
+        // Source updateDesktopClock(): "h:mm AM/PM". Minute-precision
+        // display, so wake on the minute boundary instead of every
+        // second: 60 recompositions/hr instead of 3600, same clock.
+        val fmt = SimpleDateFormat("h:mm a", Locale.US)
         while (true) {
-            clockText = SimpleDateFormat("h:mm a", Locale.US).format(Date())
-            delay(1000)
+            clockText = fmt.format(Date())
+            delay(60_050L - (System.currentTimeMillis() % 60_000L))
         }
     }
 

@@ -6637,7 +6637,14 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion());
                 }
             });
             updateDesktopClock();
-            setInterval(updateDesktopClock, 30000);
+            // Minute-precision clock: wake on the minute boundary
+            // (60/hr) instead of a 30s interval (120/hr).
+            (function desktopClockTick() {
+                setTimeout(() => {
+                    updateDesktopClock();
+                    desktopClockTick();
+                }, 60050 - (Date.now() % 60000));
+            })();
             updateTaskbarActive();
         })();
     </script>

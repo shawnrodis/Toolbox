@@ -186,6 +186,18 @@ class AppStore(private val context: Context) {
         ds.edit { it[stringPreferencesKey(key)] = value }
     }
 
+    /**
+     * Batch raw write: many keys in ONE DataStore transaction
+     * instead of one disk transaction per key (the updater's
+     * bookkeeping was ~9 sequential edits per check).
+     */
+    suspend fun setStringStatesRaw(values: Map<String, String>) {
+        if (values.isEmpty()) return
+        ds.edit { p ->
+            for ((key, value) in values) p[stringPreferencesKey(key)] = value
+        }
+    }
+
     /** Raw remove, bypassing dirty tracking (source's _lsRemoveItem). */
     suspend fun removeStringStateRaw(key: String) {
         ds.edit { it.remove(stringPreferencesKey(key)) }

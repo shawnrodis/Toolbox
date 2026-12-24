@@ -649,7 +649,10 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
             while (true) {
                 val ms = syncGetInterval(store.stringState(SYNC_INTERVAL_KEY, "").first())
                 if (ms <= 0L) {
-                    delay(5000)
+                    // Off: suspend until the interval setting changes
+                    // instead of polling DataStore every 5 seconds.
+                    store.stringState(SYNC_INTERVAL_KEY, "")
+                        .first { syncGetInterval(it) > 0L }
                 } else {
                     delay(ms)
                     if (configured()) tick()
