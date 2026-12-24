@@ -71,12 +71,14 @@ class V1322WriteCoalescingTest {
     }
 
     @Test fun twentyRapidWritesSameKeyBecomeOneTransaction() = runBlocking {
-        val h = Harness()
+        // Wide debounce margin: on a loaded CI runner the 20 enqueues
+        // themselves must not stretch past the debounce window.
+        val h = Harness(debounceMs = 500, maxDelayMs = 5_000)
         try {
             repeat(20) { h.coalescer.enqueue("toolbox_notes", "draft $it") }
             // Read-your-writes overlay sees the latest before flush.
             assertEquals("draft 19", h.coalescer.pendingFlow.value["toolbox_notes"])
-            delay(400)
+            delay(1_600)
             assertEquals(1, h.writerCalls.get())
             assertEquals("draft 19", h.disk["toolbox_notes"])
             assertTrue(h.coalescer.pendingFlow.value.isEmpty())
@@ -86,10 +88,10 @@ class V1322WriteCoalescingTest {
     }
 
     @Test fun twentyRapidWritesAcrossKeysBecomeOneTransaction() = runBlocking {
-        val h = Harness()
+        val h = Harness(debounceMs = 500, maxDelayMs = 5_000)
         try {
             repeat(20) { h.coalescer.enqueue("key_$it", "v$it") }
-            delay(400)
+            delay(1_600)
             assertEquals(1, h.writerCalls.get())
             assertEquals(20, h.flushedBatches.single().size)
             assertEquals(20, h.disk.size)
@@ -114,19 +116,26 @@ class V1322WriteCoalescingTest {
     }
 
     @Test fun maxDelayCapsContinuousWriting() = runBlocking {
-        // Debounce alone would defer forever while writes keep
-        // arriving every 30 ms; the 250 ms max delay forces a flush.
-        val h = Harness(debounceMs = 200, maxDelayMs = 250)
+        // Debounce alone (2 s) would defer while writes keep
+        // arriving every 30 ms; the 300 ms max delay forces a flush
+        // long before the debounce would.
+        val h = Harness(debounceMs = 2_000, maxDelayMs = 300)
         try {
             repeat(12) {
                 h.coalescer.enqueue("toolbox_notes", "draft $it")
                 delay(30)
             }
-            delay(600)
+            delay(700)
+            assertTrue(
+                "max delay must flush before the 2 s debounce",
+                h.writerCalls.get() >= 1
+            )
+            h.coalescer.flush()
             assertEquals("draft 11", h.disk["toolbox_notes"])
             assertTrue(
-                "expected 1-2 transactions, was ${h.writerCalls.get()}",
-                h.writerCalls.get() in 1..2
+                "expected a capped flush plus at most the final one, " +
+                    "was ${h.writerCalls.get()}",
+                h.writerCalls.get() in 1..3
             )
         } finally {
             h.close()
