@@ -126,9 +126,10 @@ class V1321PatchDetectionTest {
         assertTrue(digestMatches("sha256:$abc", abc))
         assertTrue(digestMatches("sha256:${abc.uppercase()}", abc))
         assertFalse(digestMatches("sha256:0000", abc))
-        // No digest reported by GitHub: nothing to verify against.
-        assertTrue(digestMatches(null, abc))
-        assertTrue(digestMatches("", abc))
-        assertTrue(digestMatches("md5:whatever", abc))
+        // No/malformed digest: fail closed, never install.
+        assertFalse(digestMatches(null, abc))
+        assertFalse(digestMatches("", abc))
+        assertFalse(digestMatches("md5:whatever", abc))
+        assertFalse(digestMatches("sha256:abc", abc))
     }
 }

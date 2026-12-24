@@ -42,6 +42,8 @@ Most tools can share results or export them as JPG or PDF.
 
 **Patched (2026-12-24):** v1.3.22 re-uploaded with the staged-rollout wait removed in both editions — updates now download and verify as soon as they are detected. The quiet deferrals stay: the install prompt / reload still waits out fullscreen and my Tue–Sat 12:30–9:00 PM ET shift, while the silent download proceeds in the background. Manual update buttons unchanged.
 
+**Patched (2026-12-24):** v1.3.22 re-uploaded again after an auto-install audit. Android now fails closed like the web edition: a release asset with no SHA-256 digest is never installed. A failed automatic download retries in about 30 minutes instead of waiting for the next periodic check, and leaving fullscreen presents a waiting verified build right away.
+
 Settings > Diagnostics keeps a small local log (startup, update checks, sync results, and errors — no keys, tokens, or contents of your data) that you can copy when reporting a problem. It is on by default, never sent anywhere, and never synced; Reset Everything erases it.
 
 Updates are automatic by default, with no toggle. Toolbox checks this repo's GitHub Releases when it opens and every few hours while it stays open (nothing about you is sent), then downloads the new build in the background and verifies it against the release checksum as soon as it is detected — there is no staged-rollout wait. Same-version patched builds are noticed too. The manual buttons in Settings > App updates always work right away.

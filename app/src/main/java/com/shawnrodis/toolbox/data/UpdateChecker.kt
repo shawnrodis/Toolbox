@@ -175,14 +175,20 @@ fun sha256Hex(bytes: ByteArray): String =
         .joinToString("") { "%02x".format(it) }
 
 /**
- * Verified download: when GitHub reports a "sha256:<hex>" digest for the
- * asset, the downloaded bytes must match it. No digest (or a digest in
- * another algorithm) means nothing to verify against, so it passes.
+ * Verified download, fail-closed (matching the web edition and
+ * MasteringReality): GitHub must report a "sha256:<64 hex>" digest
+ * for the asset and the downloaded bytes must match it. No digest
+ * (or a malformed/other-algorithm one) means nothing trustworthy
+ * to verify against, so the install is refused and the current
+ * version keeps running.
  */
 fun digestMatches(expectedDigest: String?, actualSha256Hex: String): Boolean {
     val expected = expectedDigest?.trim()?.lowercase().orEmpty()
-    if (!expected.startsWith("sha256:")) return true
-    return expected.removePrefix("sha256:") == actualSha256Hex.lowercase()
+        .removePrefix("sha256:")
+    if (expected.length != 64 ||
+        expected.any { it !in '0'..'9' && it !in 'a'..'f' }
+    ) return false
+    return expected == actualSha256Hex.lowercase()
 }
 
 // ------------------------------------------------------ v1.3.22 auto-update
@@ -782,7 +788,10 @@ class UpdateManager private constructor(
         lastAutoAttemptFp = st.apkFingerprint
         lastAutoAttemptAt = System.currentTimeMillis()
         Diagnostics.log("info", "auto-update: downloading Toolbox v${st.latestVersion}")
-        val file = downloadUpdate() ?: return false
+        // A failed download retries on the 30-minute deferred
+        // cadence (the attempt guard above prevents hammering),
+        // not only at the next 4-hour periodic check.
+        val file = downloadUpdate() ?: return true
         downloadedFingerprint = _state.value.apkFingerprint
         return presentInstaller(file)
     }

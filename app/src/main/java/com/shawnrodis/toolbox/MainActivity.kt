@@ -129,6 +129,14 @@ class MainActivity : ComponentActivity() {
                 updates.onForeground()
                 updates.startAutoUpdate()
             }
+            // Leaving fullscreen is a safe moment: present a
+            // verified build that was waiting out fullscreen
+            // right away instead of at the next periodic pass.
+            LaunchedEffect(FullscreenState.active.value) {
+                if (!FullscreenState.active.value) {
+                    updates.onForeground()
+                }
+            }
             val settings by store.settings.collectAsState(initial = AppSettings())
             LaunchedEffect(Unit) {
                 Diagnostics.init(
