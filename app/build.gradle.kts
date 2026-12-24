@@ -12,7 +12,12 @@ android {
         applicationId = "com.shawnrodis.toolbox"
         minSdk = 26
         targetSdk = 35
-        versionCode = 40
+        // versionCode scheme from the v1.3.22 ABI-split patch:
+        // base*10 + ABI offset (universal +0, arm64 split +1), the
+        // same scheme PhotoCraft Express uses, so a split install
+        // can always upgrade to the next universal and vice versa.
+        // The pre-split universal was 40; 400 installs over it.
+        versionCode = 400
         versionName = "1.3.22"
 
         // ONNX Runtime ships native libraries for four ABIs. The app ships
@@ -50,6 +55,23 @@ android {
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "toolbox"
                 keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
             }
+        }
+    }
+
+    // ABI split (v1.3.22 patch): arm64 phones download a split
+    // without the armeabi-v7a ONNX Runtime libraries. apkanalyzer
+    // on the pre-split v1.3.22 APK: lib/armeabi-v7a is 19.6 MB of
+    // the 61.8 MB universal (libonnxruntime.so alone 19.5 MB,
+    // stored uncompressed), so the arm64 split is ~42 MB. The
+    // universal APK is still built and published under the exact
+    // name older updaters expect, so existing installs update
+    // normally; patched updaters prefer the split on arm64.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = true
         }
     }
 
@@ -139,4 +161,16 @@ dependencies {
     // Local unit tests only (never packaged): SkyFlight parser verification.
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+}
+
+// Arm64 split gets versionCode 401 (see scheme above).
+@Suppress("DEPRECATION")
+android.applicationVariants.all {
+    outputs.all {
+        val abi = filters.find { it.filterType == "ABI" }?.identifier
+        if (abi == "arm64-v8a") {
+            (this as com.android.build.gradle.internal.api.ApkVariantOutputImpl)
+                .versionCodeOverride = 401
+        }
+    }
 }

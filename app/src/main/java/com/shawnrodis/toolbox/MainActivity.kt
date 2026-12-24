@@ -106,14 +106,26 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    // v1.3.22 patch: coalesced DataStore writes (typing/slider
+    // bursts) flush when the app leaves the foreground — Home,
+    // recents, or the system installer prompt — so nothing pending
+    // is left only in memory while Toolbox is backgrounded.
+    override fun onStop() {
+        storeRef?.flushPendingWritesAsync()
+        super.onStop()
+    }
+
+    private var storeRef: AppStore? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Diagnostics: uncaught-exception logger first, then the
         // buffer/toggle load + startup line once the store is ready.
         Diagnostics.installCrashHandler(applicationContext)
         enableEdgeToEdge()
+        val store = AppStore(applicationContext)
+        storeRef = store
         setContent {
-            val store = remember { AppStore(applicationContext) }
             // Phase 3: start the sync engine (dirty hook, schedule, startup
             // tick) — the native syncStartup()/syncApplySchedule() at boot.
             val sync = remember { SyncManager.get(applicationContext, store) }

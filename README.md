@@ -17,7 +17,7 @@ I built this because I was tired of hunting through separate apps and websites f
 
 **Latest release: [v1.3.22](https://github.com/shawnrodis/Toolbox/releases/tag/v1.3.22)** (automatic updates by default in both editions — check on opening and every few hours while open, background download and checksum verification, then install/apply with no button press; manual update buttons remain). Older notes are on the [Releases page](https://github.com/shawnrodis/Toolbox/releases).
 
-- **Android:** download `Toolbox_v1.3.22.apk` from the release, open it, and allow installs from your browser or file manager if Android asks. Needs Android 8.0 or newer.
+- **Android:** download `Toolbox_v1.3.22.apk` from the release, open it, and allow installs from your browser or file manager if Android asks. Needs Android 8.0 or newer. Most phones are arm64 — `Toolbox_v1.3.22_arm64-v8a.apk` is the smaller download (about 42 MB instead of 62 MB); the plain `.apk` works on everything, and existing installs update through it normally before switching to the smaller build on arm64.
 - **Web:** download [Toolbox_v1.3.22.html](https://github.com/shawnrodis/Toolbox/releases/download/v1.3.22/Toolbox_v1.3.22.html) and open it in any modern browser, or just use it at [shawnrodis.github.io/Toolbox](https://shawnrodis.github.io/Toolbox/). No install, no build step. The same file lives in this repo at `web/Toolbox.html`.
 
 Both editions share one version number, so the APK and HTML with the same version are the same Toolbox.
@@ -43,6 +43,8 @@ Most tools can share results or export them as JPG or PDF.
 **Patched (2026-12-24):** v1.3.22 re-uploaded with the staged-rollout wait removed in both editions — updates now download and verify as soon as they are detected. The quiet deferrals stay: the install prompt / reload still waits out fullscreen and my Tue–Sat 12:30–9:00 PM ET shift, while the silent download proceeds in the background. Manual update buttons unchanged.
 
 **Patched (2026-12-24):** v1.3.22 re-uploaded again after an auto-install audit. Android now fails closed like the web edition: a release asset with no SHA-256 digest is never installed. A failed automatic download retries in about 30 minutes instead of waiting for the next periodic check, and leaving fullscreen presents a waiting verified build right away.
+
+**Patched (2026-12-24):** v1.3.22 re-uploaded again with a smaller arm64 Android download and coalesced settings writes. The arm64 APK drops the 32-bit ONNX Runtime libraries (about 42 MB instead of 62 MB; the universal APK is still published for everything else). Rapid writes — typing in Notes, dragging the UI-scale slider, editing API-key fields — now land as one storage transaction per burst instead of one per keystroke, flushed when the app leaves the foreground; sync and updater bookkeeping still writes through immediately. Android only; the web edition is unchanged.
 
 Settings > Diagnostics keeps a small local log (startup, update checks, sync results, and errors — no keys, tokens, or contents of your data) that you can copy when reporting a problem. It is on by default, never sent anywhere, and never synced; Reset Everything erases it.
 

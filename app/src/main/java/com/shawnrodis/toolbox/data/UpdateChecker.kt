@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
 import android.os.PowerManager
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
@@ -128,9 +129,26 @@ fun updateBannerVisible(current: String, latest: String?, dismissed: String?): B
 fun assetFingerprint(name: String, size: Long, updatedAt: String, digest: String): String =
     "$name|$size|$updatedAt|$digest"
 
-/** Version embedded in a Toolbox_vX.Y.Z.apk/.html asset name, or null. */
+/**
+ * Version embedded in a Toolbox_vX.Y.Z[.html|_arm64-v8a.apk|.apk]
+ * asset name, or null. The arm64 split suffix (v1.3.22 patch) is
+ * not part of the version, so a split fingerprint still reads as
+ * its release version for patch detection.
+ */
 fun assetNameVersion(name: String): String? =
-    Regex("^Toolbox_v(.+)\\.(?:apk|html)$").matchEntire(name.trim())?.groupValues?.get(1)
+    Regex("^Toolbox_v(.+?)(?:_arm64-v8a)?\\.(?:apk|html)$")
+        .matchEntire(name.trim())?.groupValues?.get(1)
+
+/** The universal APK asset name for a version — exact match. */
+fun universalApkAssetName(version: String): String = "Toolbox_v$version.apk"
+
+/**
+ * Per-ABI asset (arm64 split, v1.3.22 patch); the universal asset
+ * stays published so older updaters that only know the universal
+ * name still update normally.
+ */
+fun abiApkAssetName(version: String, abi: String): String =
+    "Toolbox_v${version}_$abi.apk"
 
 /** Version embedded in a fingerprint's asset name, or null. */
 fun fingerprintVersion(fingerprint: String?): String? =
@@ -321,38 +339,60 @@ data class LatestRelease(
 
 /**
  * Parses a GitHub "latest release" response. Assets are picked by
- * exact NAME for the release's own version (Toolbox_v<version>.apk /
- * Toolbox_v<version>.html) — an asset for any other version is never
- * picked, wherever it sits in the list — and their
+ * exact NAME for the release's own version — an asset for any other
+ * version is never picked, wherever it sits in the list — and their
  * browser_download_url is used verbatim: the download URL pattern is
  * never constructed locally. Returns null when there is no usable tag.
+ *
+ * On arm64 devices the arm64 split asset
+ * (Toolbox_v<version>_arm64-v8a.apk, ~20 MB smaller: no armeabi-v7a
+ * ONNX Runtime) is preferred; everyone else, and any release
+ * without a split, gets the universal Toolbox_v<version>.apk.
  */
-fun parseLatestRelease(json: JSONObject): LatestRelease? {
+fun parseLatestRelease(
+    json: JSONObject,
+    supportedAbis: List<String> = emptyList()
+): LatestRelease? {
     val tag = json.optString("tag_name").trim()
     if (tag.isEmpty()) return null
     val version = tag.removePrefix("v").removePrefix("V")
+    val wantedApkNames = buildList {
+        if ("arm64-v8a" in supportedAbis) add(abiApkAssetName(version, "arm64-v8a"))
+        add(universalApkAssetName(version))
+    }
     var apk: String? = null
     var html: String? = null
     var apkFingerprint: String? = null
     var apkDigest: String? = null
     val assets = json.optJSONArray("assets")
     if (assets != null) {
-        for (i in 0 until assets.length()) {
-            val a = assets.optJSONObject(i) ?: continue
-            val name = a.optString("name")
-            val url = a.optString("browser_download_url")
-            if (url.isEmpty()) continue
-            if (apk == null && name == "Toolbox_v$version.apk") {
+        for (want in wantedApkNames) {
+            var found = false
+            for (i in 0 until assets.length()) {
+                val a = assets.optJSONObject(i) ?: continue
+                if (a.optString("name") != want) continue
+                val url = a.optString("browser_download_url")
+                if (url.isEmpty()) continue
                 apk = url
                 apkDigest = a.optString("digest").ifEmpty { null }
                 apkFingerprint = assetFingerprint(
-                    name = name,
+                    name = want,
                     size = a.optLong("size", 0L),
                     updatedAt = a.optString("updated_at"),
                     digest = a.optString("digest")
                 )
+                found = true
+                break
             }
-            if (html == null && name == "Toolbox_v$version.html") html = url
+            if (found) break
+        }
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            val url = a.optString("browser_download_url")
+            if (url.isEmpty()) continue
+            if (html == null && a.optString("name") == "Toolbox_v$version.html") {
+                html = url
+            }
         }
     }
     return LatestRelease(
@@ -1016,7 +1056,8 @@ class UpdateManager private constructor(
         store.setStringStateRaw(UPDATE_LAST_CHECK_KEY, System.currentTimeMillis().toString())
         try {
             val rel = parseLatestRelease(
-                JSONObject(withContext(Dispatchers.IO) { httpGet(UPDATE_API_URL) })
+                JSONObject(withContext(Dispatchers.IO) { httpGet(UPDATE_API_URL) }),
+                Build.SUPPORTED_ABIS?.toList() ?: emptyList()
             )
                 ?: throw IllegalStateException("Unexpected response from GitHub")
             Diagnostics.log(
