@@ -89,6 +89,14 @@ object Diagnostics {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             try {
+                // Crash marker for the updater's first-launch watch:
+                // a plain file, written synchronously, consumed by
+                // the next launch. Only an actual crash counts —
+                // closing the app quickly never does.
+                File(context.applicationContext.filesDir, "update-crash.marker")
+                    .writeText(System.currentTimeMillis().toString())
+            } catch (e: Exception) { /* never mask the crash */ }
+            try {
                 val frames = error.stackTrace.take(5)
                     .joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
                 log(
@@ -98,6 +106,16 @@ object Diagnostics {
             } catch (e: Exception) { /* never mask the crash */ }
             previous?.uncaughtException(thread, error)
         }
+    }
+
+    /** True (once) if the previous process died on an uncaught crash. */
+    fun consumeCrashMarker(context: Context): Boolean = try {
+        val marker = File(context.applicationContext.filesDir, "update-crash.marker")
+        val existed = marker.exists()
+        if (existed) marker.delete()
+        existed
+    } catch (e: Exception) {
+        false
     }
 
     /** Loads the toggle + saved buffer once per process; logs startup. */

@@ -773,7 +773,7 @@ fun SettingsScreen(store: AppStore, onBack: () -> Unit, onCaptureAllTabs: (() ->
         // v1.0.5: version footer parity with the web editions.
         // v1.2.1: "by Shawn Rodis" moved here from the home header.
         Text(
-            "Toolbox · Android Edition · Version 1.3.21 · by Shawn Rodis",
+            "Toolbox · Android Edition · Version 1.3.22 · by Shawn Rodis",
             fontSize = 11.sp,
             color = palette.subtle,
             textAlign = TextAlign.Center,
@@ -1042,10 +1042,12 @@ private fun SyncSettingsCard(store: AppStore, palette: SettingsPalette) {
 /**
  * "App updates" card (v1.2.0) — the Settings home of the update
  * checker (see UpdateChecker.kt): current vs latest version, a manual
- * Check button, and on Android the one-tap Download & install flow
- * (download the release APK in-app, verify it is really this app's
- * package, then hand it to the system installer, which the user
- * confirms — Android has no silent install for sideloaded apps).
+ * Check button, and on Android the one-tap Download & install flow.
+ * Since v1.3.22 updating is automatic by default (check on opening
+ * and periodically while open, background download + verify, system
+ * installer presented with no press — the user still confirms in
+ * Android's prompt); these manual buttons remain and always work,
+ * including during a dismissal backoff.
  */
 @Composable
 private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
@@ -1064,13 +1066,14 @@ private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
     SettingsCard(palette) {
         SettingsCardHeader(
             palette, Icons.Filled.SystemUpdateAlt, "App Updates",
-            "Current version v$current · checks GitHub every time it opens"
+            "Current version v$current · updates automatically"
         )
         Text(
             when {
                 state.checking -> "Checking for updates…"
                 state.error != null -> state.error!!
                 state.note != null -> state.note!!
+                state.autoStatus != null -> state.autoStatus!!
                 updateAvailable -> "Update available: v$latest"
                 patch -> "Patched build available: v$latest (same version, newer build)"
                 latest != null -> "You're up to date"
@@ -1100,6 +1103,7 @@ private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
                     if (file != null) {
                         try {
                             context.startActivity(updates.installIntent(file))
+                            updates.noteInstallerPresented()
                         } catch (e: Exception) {
                             toast(context, "Couldn't open the installer.")
                         }
@@ -1151,8 +1155,12 @@ private fun AppUpdatesCard(store: AppStore, palette: SettingsPalette) {
         }
         SettingsHint(
             palette,
-            "The check is a single request to GitHub asking for the latest release — " +
-                "nothing about you or your data is sent. Reinstall / patch downloads " +
+            "Toolbox checks GitHub when it opens and every few hours while it stays " +
+                "open, downloads and verifies a new build in the background (waiting " +
+                "for Wi-Fi and enough battery), and opens the installer for you — " +
+                "Android still asks you to confirm. Dismissing that prompt postpones " +
+                "that build for a day; the buttons above always work right away. " +
+                "Nothing about you or your data is sent. Reinstall / patch downloads " +
                 "the latest release and installs it over this copy, even when it is " +
                 "the same version — use it to repair a broken install; it will not " +
                 "downgrade you to an older release."
@@ -1174,12 +1182,26 @@ private fun DiagnosticsCard(store: AppStore, palette: SettingsPalette, diagnosti
     val revision by Diagnostics.revision.collectAsState()
     val entries = remember(revision) { Diagnostics.entryCount() }
     val sizeKb = remember(revision) { maxOf(1, Diagnostics.sizeBytes() / 1024) }
+    // v1.3.22 diagnostics status line: version + last update check.
+    val updates = remember { UpdateManager.get(context.applicationContext, store) }
+    val updateState by updates.state.collectAsState()
+    val updateStatusLine = run {
+        val version = updates.currentVersion()
+        val at = updateState.lastCheckAtMs
+        val whenText = if (at > 0) {
+            java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.US)
+                .format(java.util.Date(at))
+        } else "never"
+        val result = updateState.lastCheckResult ?: "no result yet"
+        "Toolbox v$version · last update check $whenText · $result"
+    }
 
     SettingsCard(palette) {
         SettingsCardHeader(
             palette, Icons.Filled.MedicalServices, "Diagnostics",
             "A local log for troubleshooting · never sent anywhere, never synced"
         )
+        Text(updateStatusLine, fontSize = 10.sp, color = palette.subtle)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Logging", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.main)

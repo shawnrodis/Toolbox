@@ -12,8 +12,8 @@ android {
         applicationId = "com.shawnrodis.toolbox"
         minSdk = 26
         targetSdk = 35
-        versionCode = 39
-        versionName = "1.3.21"
+        versionCode = 40
+        versionName = "1.3.22"
 
         // ONNX Runtime ships native libraries for four ABIs. The app ships
         // to physical phones/tablets only, so x86/x86_64 (emulator-only,

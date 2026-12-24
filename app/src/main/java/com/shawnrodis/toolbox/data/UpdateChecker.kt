@@ -2,8 +2,12 @@ package com.shawnrodis.toolbox.data
 
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.net.Uri
+import android.os.BatteryManager
+import android.os.PowerManager
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,12 +17,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import kotlin.random.Random
 
 /**
  * v1.2.0 — in-app update checker (both editions share the design; the
@@ -36,6 +45,16 @@ import java.security.MessageDigest
  * v1.3.21 adds same-version patch detection (asset fingerprint
  * name|size|updated_at|digest, dismiss per asset, SHA-256 verified
  * download), matching the desktop apps.
+ *
+ * v1.3.22 makes updating automatic by default (Shawn, 2026-12-24):
+ * check on every fresh opening AND periodically while the app stays
+ * open, download + verify in the background, then present the system
+ * installer with no in-app button press. Android still asks the user
+ * to confirm the install itself — that system prompt is the one step
+ * a sideloaded app cannot do silently. Dismissing that prompt (or
+ * the Home banner) backs that exact build off instead of nagging;
+ * the manual Settings buttons stay and always work. There is no
+ * toggle: automatic is simply how it behaves.
  *
  * Bookkeeping is device-local DataStore (the toolbox_update_* keys
  * below) — never in SYNC_KEYS, never touched by Reset Everything,
@@ -58,6 +77,14 @@ const val UPDATE_INSTALLED_FINGERPRINT_KEY = "toolbox_update_installed_fingerpri
 const val UPDATE_DISMISSED_PATCH_KEY = "toolbox_update_dismissed_patch" // exact asset dismissed
 const val UPDATE_PENDING_FINGERPRINT_KEY = "toolbox_update_pending_fingerprint"
 const val UPDATE_PENDING_SINCE_KEY = "toolbox_update_pending_since" // package lastUpdateTime before install
+const val UPDATE_PROMPT_BACKOFF_FP_KEY = "toolbox_update_prompt_backoff_fp"
+const val UPDATE_PROMPT_BACKOFF_UNTIL_KEY = "toolbox_update_prompt_backoff_until"
+const val UPDATE_LAST_RESULT_KEY = "toolbox_update_last_result"
+const val UPDATE_CHANGELOG_KEY = "toolbox_update_changelog"
+const val UPDATE_CHANGELOG_FOR_FP_KEY = "toolbox_update_changelog_for_fp"
+const val UPDATE_CHANGELOG_SHOWN_FP_KEY = "toolbox_update_changelog_shown_fp"
+const val UPDATE_FIRST_LAUNCH_FP_KEY = "toolbox_update_first_launch_fp"
+const val UPDATE_FIRST_LAUNCH_ATTEMPTS_KEY = "toolbox_update_first_launch_attempts"
 
 /**
  * Numeric parts of a version string: a leading "v"/"V" is stripped,
@@ -158,6 +185,135 @@ fun digestMatches(expectedDigest: String?, actualSha256Hex: String): Boolean {
     return expected.removePrefix("sha256:") == actualSha256Hex.lowercase()
 }
 
+// ------------------------------------------------------ v1.3.22 auto-update
+
+/** Periodic re-check cadence while the app stays open: about every 4 hours. */
+const val UPDATE_AUTO_INTERVAL_MS = 4L * 60 * 60 * 1000
+
+/** Random spread added to each periodic delay so checks don't align. */
+const val UPDATE_AUTO_JITTER_MS = 30L * 60 * 1000
+
+/** After a failed check, retry sooner, doubling up to the normal cadence. */
+const val UPDATE_AUTO_FAILURE_BASE_MS = 30L * 60 * 1000
+
+/** While an update waits on network/battery conditions, re-test them this often. */
+const val UPDATE_AUTO_DEFERRED_RETRY_MS = 30L * 60 * 1000
+
+/** Dismissing the system install prompt quiets that exact build for a day. */
+const val UPDATE_PROMPT_BACKOFF_MS = 24L * 60 * 60 * 1000
+
+/**
+ * Delay before the next automatic check. Success: the ~4-hour cadence
+ * plus jitter. Failure: 30 min doubling per consecutive failure,
+ * capped at the cadence, plus jitter. [jitterFraction] is 0.0..1.0
+ * (injected so tests are deterministic).
+ */
+fun updateCheckDelayMs(consecutiveFailures: Int, jitterFraction: Double): Long {
+    val jitter = (UPDATE_AUTO_JITTER_MS * jitterFraction.coerceIn(0.0, 1.0)).toLong()
+    if (consecutiveFailures <= 0) return UPDATE_AUTO_INTERVAL_MS + jitter
+    var backoff = UPDATE_AUTO_FAILURE_BASE_MS
+    repeat(consecutiveFailures - 1) {
+        backoff = minOf(UPDATE_AUTO_INTERVAL_MS, backoff * 2)
+    }
+    return minOf(UPDATE_AUTO_INTERVAL_MS, backoff) + jitter
+}
+
+/**
+ * True when the automatic flow should fetch and present this build:
+ * a newer version that wasn't banner-dismissed, or an undismissed
+ * same-version patch — and not inside the post-dismissal backoff for
+ * that exact asset. A different (newer/re-uploaded) asset is never
+ * held back by an older asset's backoff or dismissal.
+ */
+fun autoUpdateWanted(
+    current: String,
+    latest: String?,
+    dismissedVersion: String?,
+    installedFingerprint: String?,
+    latestFingerprint: String?,
+    dismissedPatch: String?,
+    backoffFingerprint: String?,
+    backoffUntilMs: Long,
+    nowMs: Long
+): Boolean {
+    val wanted = updateBannerVisible(
+        current, latest, dismissedVersion,
+        installedFingerprint, latestFingerprint, dismissedPatch
+    )
+    if (!wanted) return false
+    if (!latestFingerprint.isNullOrBlank() &&
+        latestFingerprint == backoffFingerprint && nowMs < backoffUntilMs
+    ) return false
+    return true
+}
+
+/**
+ * Why an automatic download should wait, or null to go ahead. The APK
+ * is tens of MB, so metered connections, Data Saver, Battery Saver,
+ * and a nearly-empty unplugged battery all defer it; the check itself
+ * (one small request) still runs. [batteryPercent] < 0 means unknown
+ * and never defers. Manual downloads ignore this entirely.
+ */
+fun autoDownloadDeferredReason(
+    metered: Boolean,
+    dataSaver: Boolean,
+    batterySaver: Boolean,
+    batteryPercent: Int,
+    charging: Boolean
+): String? = when {
+    dataSaver -> "waiting for Data Saver to turn off"
+    metered -> "waiting for an unmetered connection (Wi-Fi)"
+    batterySaver -> "waiting for Battery Saver to turn off"
+    batteryPercent in 0..15 && !charging -> "waiting for the battery to charge"
+    else -> null
+}
+
+/**
+ * Quiet hours (Shawn, 2026-12-24): the automatic install prompt —
+ * the one interrupting step — is deferred during his Tue-Sat
+ * 12:30-21:00 America/New_York shift and while fullscreen, and
+ * presented at the next idle moment instead. Downloading in the
+ * background is not deferred; manual buttons bypass this entirely.
+ */
+fun isQuietHours(epochMs: Long): Boolean {
+    val t = ZonedDateTime.ofInstant(
+        Instant.ofEpochMilli(epochMs), ZoneId.of("America/New_York")
+    )
+    // DayOfWeek: MONDAY=1 .. SUNDAY=7; shift is Tuesday..Saturday.
+    if (t.dayOfWeek.value !in 2..6) return false
+    val minutes = t.hour * 60 + t.minute
+    return minutes in (12 * 60 + 30) until (21 * 60)
+}
+
+/** Staged rollout: automatic installs wait ~1 hour after a release
+ *  (or same-version re-upload) lands; manual buttons bypass. */
+const val UPDATE_STAGED_ROLLOUT_MS = 60L * 60 * 1000
+
+fun stagedRolloutReady(releaseAtMs: Long, nowMs: Long): Boolean =
+    releaseAtMs <= 0L || nowMs - releaseAtMs >= UPDATE_STAGED_ROLLOUT_MS
+
+/** ISO-8601 instant (GitHub timestamps) to epoch ms; 0 if unparsable. */
+fun parseIsoMs(iso: String?): Long = try {
+    if (iso.isNullOrBlank()) 0L else Instant.parse(iso.trim()).toEpochMilli()
+} catch (e: Exception) {
+    0L
+}
+
+/**
+ * Short plain-text excerpt of a release body for the after-update
+ * note: markdown headings/links/emphasis stripped, whitespace
+ * collapsed, capped. Never throws.
+ */
+fun changelogExcerpt(body: String?, maxChars: Int = 400): String {
+    var out = body.orEmpty()
+    out = out.replace(Regex("!\\[[^\\]]*\\]\\([^)]*\\)"), "")
+    out = out.replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
+    out = out.replace(Regex("(?m)^\\s{0,3}#{1,6}\\s*"), "")
+    out = out.replace(Regex("[*_`>]+"), "")
+    out = out.replace(Regex("\\s+"), " ").trim()
+    return if (out.length > maxChars) out.substring(0, maxChars).trim() + "\u2026" else out
+}
+
 /** The pieces of a GitHub release the updater needs. */
 data class LatestRelease(
     val version: String,          // tag_name without the leading "v"
@@ -165,7 +321,9 @@ data class LatestRelease(
     val htmlUrl: String?,
     val releasePageUrl: String?,
     val apkFingerprint: String? = null, // name|size|updated_at|digest of the APK asset
-    val apkDigest: String? = null       // GitHub "sha256:<hex>" digest, when reported
+    val apkDigest: String? = null,       // GitHub "sha256:<hex>" digest, when reported
+    val releaseAtMs: Long = 0L,          // max(published_at, APK updated_at), staged rollout
+    val changelog: String = ""           // plain-text excerpt of the release body
 )
 
 /**
@@ -184,6 +342,7 @@ fun parseLatestRelease(json: JSONObject): LatestRelease? {
     var html: String? = null
     var apkFingerprint: String? = null
     var apkDigest: String? = null
+    var apkUpdatedAtMs = 0L
     val assets = json.optJSONArray("assets")
     if (assets != null) {
         for (i in 0 until assets.length()) {
@@ -200,6 +359,7 @@ fun parseLatestRelease(json: JSONObject): LatestRelease? {
                     updatedAt = a.optString("updated_at"),
                     digest = a.optString("digest")
                 )
+                apkUpdatedAtMs = parseIsoMs(a.optString("updated_at"))
             }
             if (html == null && name == "Toolbox_v$version.html") html = url
         }
@@ -210,7 +370,9 @@ fun parseLatestRelease(json: JSONObject): LatestRelease? {
         htmlUrl = html,
         releasePageUrl = json.optString("html_url").ifEmpty { null },
         apkFingerprint = apkFingerprint,
-        apkDigest = apkDigest
+        apkDigest = apkDigest,
+        releaseAtMs = maxOf(parseIsoMs(json.optString("published_at")), apkUpdatedAtMs),
+        changelog = changelogExcerpt(json.optString("body"))
     )
 }
 
@@ -230,7 +392,12 @@ data class UpdateUiState(
     val downloadPercent: Int = -1,       // -1 = indeterminate
     val downloadError: String? = null,
     val readyFile: File? = null,
-    val note: String? = null            // reinstall progress note
+    val note: String? = null,           // reinstall progress note
+    val dismissedVersion: String? = null,
+    val autoStatus: String? = null,     // automatic flow: deferred/backed-off reason
+    val lastCheckAtMs: Long = 0L,
+    val lastCheckResult: String? = null,
+    val changelogNote: String? = null   // dismissible after-update note
 )
 
 class UpdateManager private constructor(
@@ -243,6 +410,27 @@ class UpdateManager private constructor(
 
     @Volatile
     private var hydrated = false
+
+    // v1.3.22 automatic flow bookkeeping (process-local; the durable
+    // dismissal/backoff records live in the store).
+    @Volatile private var autoStarted = false
+    @Volatile private var foreground = false
+    @Volatile private var promptAwaitingReturn = false
+    @Volatile private var promptWasCovered = false
+    @Volatile private var promptFingerprint: String? = null
+    @Volatile private var promptPackageSince = 0L
+    @Volatile private var downloadedFingerprint: String? = null
+    @Volatile private var memoryBackoffFp: String? = null
+    @Volatile private var memoryBackoffUntil = 0L
+    @Volatile private var lastAutoAttemptFp: String? = null
+    @Volatile private var lastAutoAttemptAt = 0L
+    @Volatile private var latestReleaseAtMs = 0L
+    @Volatile private var rollbackFile: File? = null
+
+    /** Set by MainActivity: true while the app is fullscreen. The
+     *  automatic install prompt waits for a non-fullscreen moment. */
+    @Volatile var fullscreenProvider: () -> Boolean = { false }
+    private val downloadMutex = Mutex()
 
     fun currentVersion(): String = try {
         @Suppress("DEPRECATION")
@@ -267,7 +455,10 @@ class UpdateManager private constructor(
                 UPDATE_HTML_URL_KEY, UPDATE_RELEASE_URL_KEY,
                 UPDATE_LATEST_FINGERPRINT_KEY, UPDATE_LATEST_DIGEST_KEY,
                 UPDATE_INSTALLED_FINGERPRINT_KEY, UPDATE_DISMISSED_PATCH_KEY,
-                UPDATE_PENDING_FINGERPRINT_KEY, UPDATE_PENDING_SINCE_KEY
+                UPDATE_PENDING_FINGERPRINT_KEY, UPDATE_PENDING_SINCE_KEY,
+                UPDATE_DISMISSED_KEY, UPDATE_LAST_CHECK_KEY,
+                UPDATE_LAST_RESULT_KEY, UPDATE_CHANGELOG_KEY,
+                UPDATE_CHANGELOG_FOR_FP_KEY, UPDATE_CHANGELOG_SHOWN_FP_KEY
             )
         )
         // A verified download was handed to the system installer before
@@ -281,16 +472,37 @@ class UpdateManager private constructor(
         var dismissedPatch = snap[UPDATE_DISMISSED_PATCH_KEY]?.ifEmpty { null }
         val pending = snap[UPDATE_PENDING_FINGERPRINT_KEY]?.ifEmpty { null }
         val pendingSince = snap[UPDATE_PENDING_SINCE_KEY]?.toLongOrNull() ?: 0L
+        var justInstalledFp: String? = null
         if (pending != null && packageLastUpdateTime() != pendingSince &&
             fingerprintVersion(pending)?.let { compareVersions(it, currentVersion()) == 0 } == true
         ) {
             installed = pending
+            justInstalledFp = pending
             if (dismissedPatch == pending) dismissedPatch = null
             store.setStringStateRaw(UPDATE_INSTALLED_FINGERPRINT_KEY, pending)
             store.setStringStateRaw(UPDATE_DISMISSED_PATCH_KEY, dismissedPatch ?: "")
             store.setStringStateRaw(UPDATE_PENDING_FINGERPRINT_KEY, "")
             store.setStringStateRaw(UPDATE_PENDING_SINCE_KEY, "")
+            // Arm the first-launch crash watch for this exact build;
+            // startAutoUpdate counts launches until one stays healthy.
+            store.setStringStateRaw(UPDATE_FIRST_LAUNCH_FP_KEY, pending)
+            store.setStringStateRaw(UPDATE_FIRST_LAUNCH_ATTEMPTS_KEY, "0")
+            Diagnostics.log(
+                "info", "auto-update installed: Toolbox v${currentVersion()}"
+            )
         }
+        // Dismissible after-update note: shown once for the build
+        // that just landed (changelog stored by the previous copy's
+        // check), until dismissed.
+        val changelogFor = snap[UPDATE_CHANGELOG_FOR_FP_KEY]?.ifEmpty { null }
+        val changelogShown = snap[UPDATE_CHANGELOG_SHOWN_FP_KEY]?.ifEmpty { null }
+        val changelogNote = if (justInstalledFp != null &&
+            changelogFor == justInstalledFp && changelogShown != justInstalledFp
+        ) {
+            val body = snap[UPDATE_CHANGELOG_KEY]?.ifEmpty { null }
+            if (body != null) "Updated to Toolbox v${currentVersion()} — $body"
+            else "Updated to Toolbox v${currentVersion()}"
+        } else null
         _state.update {
             it.copy(
                 latestVersion = snap[UPDATE_LATEST_VERSION_KEY]?.ifEmpty { null },
@@ -300,28 +512,450 @@ class UpdateManager private constructor(
                 apkFingerprint = snap[UPDATE_LATEST_FINGERPRINT_KEY]?.ifEmpty { null },
                 apkDigest = snap[UPDATE_LATEST_DIGEST_KEY]?.ifEmpty { null },
                 installedFingerprint = installed,
-                dismissedPatch = dismissedPatch
+                dismissedPatch = dismissedPatch,
+                dismissedVersion = snap[UPDATE_DISMISSED_KEY]?.ifEmpty { null },
+                lastCheckAtMs = snap[UPDATE_LAST_CHECK_KEY]?.toLongOrNull() ?: 0L,
+                lastCheckResult = snap[UPDATE_LAST_RESULT_KEY]?.ifEmpty { null },
+                changelogNote = changelogNote
             )
         }
         hydrated = true
     }
 
-    /** Launch check: every opening; failures silent. */
-    fun autoCheck() {
+    /**
+     * Automatic updating (v1.3.22, the default — no toggle): check
+     * immediately on every fresh opening, then keep checking about
+     * every 4 hours (jittered, backing off after failures) for as
+     * long as the process stays open. A wanted build is downloaded
+     * and verified in the background and handed to the system
+     * installer with no button press; Android's own confirm prompt
+     * is the only manual step. Idempotent per process.
+     */
+    fun startAutoUpdate() {
+        if (autoStarted) return
+        autoStarted = true
         scope.launch {
             runCatching {
                 hydrate()
-                check(manual = false)
+                firstLaunchWatch()
+                var failures = 0
+                var nextCheckAt = 0L
+                while (true) {
+                    val now = System.currentTimeMillis()
+                    if (now >= nextCheckAt) {
+                        val ok = check(manual = false)
+                        failures = if (ok) 0 else failures + 1
+                        nextCheckAt = System.currentTimeMillis() +
+                            updateCheckDelayMs(failures, Random.nextDouble())
+                    }
+                    val deferred = maybeAutoInstall()
+                    // An update waiting on Wi-Fi/battery re-tests its
+                    // conditions every 30 min without re-asking GitHub;
+                    // otherwise sleep until the next periodic check.
+                    // Either way this is one sleeping coroutine — no
+                    // polling, no wake locks.
+                    val sleepMs = if (deferred) {
+                        minOf(
+                            UPDATE_AUTO_DEFERRED_RETRY_MS,
+                            (nextCheckAt - System.currentTimeMillis()).coerceAtLeast(60_000L)
+                        )
+                    } else {
+                        (nextCheckAt - System.currentTimeMillis()).coerceAtLeast(60_000L)
+                    }
+                    delay(sleepMs)
+                }
             }
         }
     }
 
-    /** Manual check from Settings: reports errors. */
+    /** Back-compat name: the launch check is now the automatic loop. */
+    fun autoCheck() = startAutoUpdate()
+
+    /** Dismisses the after-update changelog note for this build. */
+    fun dismissChangelog() {
+        val fp = _state.value.installedFingerprint
+        _state.update { it.copy(changelogNote = null) }
+        if (!fp.isNullOrBlank()) {
+            scope.launch {
+                store.setStringStateRaw(UPDATE_CHANGELOG_SHOWN_FP_KEY, fp)
+            }
+        }
+    }
+
+    /** Manual check from Settings: reports errors, then the automatic
+     *  flow takes it from there if a build is wanted. */
     fun checkNow() {
         scope.launch {
             hydrate()
-            check(manual = true)
+            if (check(manual = true)) maybeAutoInstall()
         }
+    }
+
+    /**
+     * First-launch crash watch / rollback (as far as Android
+     * allows). Before an install, the running build's APK is stashed
+     * (see stashPreviousApk). If the new build crash-loops on its
+     * first launches (two uncaught crashes before one launch stays
+     * healthy ~15 seconds; closing the app quickly never counts):
+     * a same-versionCode previous build (a patched build) is
+     * re-presented to the installer automatically; an older
+     * versionCode cannot be installed over a newer one by Android
+     * at all, so that limit is logged and surfaced plainly instead
+     * of wiping data to force it. A healthy first launch clears the
+     * watch and the stash.
+     */
+    private suspend fun firstLaunchWatch() {
+        val snap = store.snapshot(
+            listOf(UPDATE_FIRST_LAUNCH_FP_KEY, UPDATE_FIRST_LAUNCH_ATTEMPTS_KEY)
+        )
+        val watchFp = snap[UPDATE_FIRST_LAUNCH_FP_KEY]?.ifEmpty { null } ?: return
+        val crashed = Diagnostics.consumeCrashMarker(appContext)
+        val attempts = (snap[UPDATE_FIRST_LAUNCH_ATTEMPTS_KEY]?.toIntOrNull() ?: 0) +
+            if (crashed) 1 else 0
+        store.setStringStateRaw(UPDATE_FIRST_LAUNCH_ATTEMPTS_KEY, attempts.toString())
+        if (attempts >= 2) {
+            Diagnostics.log(
+                "error",
+                "auto-update: Toolbox v${currentVersion()} crashed on " +
+                    "$attempts first launches; rolling back if Android allows"
+            )
+            store.setStringStateRaw(UPDATE_FIRST_LAUNCH_FP_KEY, "")
+            store.setStringStateRaw(UPDATE_FIRST_LAUNCH_ATTEMPTS_KEY, "")
+            val prev = File(File(appContext.filesDir, "updates"), "previous.apk")
+            val prevCode = archiveVersionCode(prev)
+            val currentCode = archiveVersionCode(
+                File(appContext.applicationInfo.sourceDir)
+            )
+            when {
+                prev.exists() && prevCode > 0 && prevCode == currentCode -> {
+                    rollbackFile = prev
+                    _state.update {
+                        it.copy(
+                            autoStatus = "This build keeps crashing on launch — " +
+                                "rolling back to the previous build"
+                        )
+                    }
+                    if (foreground) presentRollback()
+                }
+                prev.exists() && prevCode > 0 && prevCode < currentCode -> {
+                    // Platform limit, stated plainly: no silent or
+                    // in-place downgrade exists for sideloaded apps.
+                    _state.update {
+                        it.copy(
+                            autoStatus = "This build keeps crashing on launch. " +
+                                "Android will not install the previous, older " +
+                                "build over it, so it cannot roll back " +
+                                "automatically; your data is untouched. " +
+                                "See Settings > Diagnostics."
+                        )
+                    }
+                }
+                else -> {
+                    _state.update {
+                        it.copy(
+                            autoStatus = "This build keeps crashing on launch " +
+                                "and no previous build was stashed to roll " +
+                                "back to. See Settings > Diagnostics."
+                        )
+                    }
+                }
+            }
+            return
+        }
+        // Healthy = still alive after 15 seconds: clear watch + stash.
+        scope.launch {
+            delay(15_000)
+            val still = store.snapshot(listOf(UPDATE_FIRST_LAUNCH_FP_KEY))
+            if (still[UPDATE_FIRST_LAUNCH_FP_KEY] == watchFp) {
+                store.setStringStateRaw(UPDATE_FIRST_LAUNCH_FP_KEY, "")
+                store.setStringStateRaw(UPDATE_FIRST_LAUNCH_ATTEMPTS_KEY, "")
+                File(File(appContext.filesDir, "updates"), "previous.apk").delete()
+                Diagnostics.log(
+                    "info",
+                    "auto-update: first launch of v${currentVersion()} healthy"
+                )
+            }
+        }
+    }
+
+    private fun archiveVersionCode(file: File): Long = try {
+        @Suppress("DEPRECATION")
+        appContext.packageManager
+            .getPackageArchiveInfo(file.absolutePath, 0)?.versionCode?.toLong() ?: -1L
+    } catch (e: Exception) {
+        -1L
+    }
+
+    /** Presents the stashed previous build (same versionCode only). */
+    private fun presentRollback() {
+        val file = rollbackFile ?: return
+        if (!foreground) return
+        try {
+            appContext.startActivity(installIntent(file))
+            noteInstallerPresented()
+            rollbackFile = null
+            Diagnostics.log("info", "auto-update: rollback installer presented")
+        } catch (e: Exception) {
+            Diagnostics.log("error", "auto-update: rollback installer failed: ${e.message}")
+        }
+    }
+
+    /**
+     * One automatic pass over the last known release: if a build is
+     * wanted (newer, or an undismissed patch, outside any dismissal
+     * backoff) and conditions allow, download + verify it and present
+     * the system installer. Returns true when a wanted build is being
+     * deferred by network/battery conditions (retry soon, no network
+     * check needed). Dismissals and backoff are re-read from the
+     * store every pass, so a banner dismissal takes effect at once.
+     */
+    private suspend fun maybeAutoInstall(): Boolean {
+        val st = _state.value
+        if (st.latestVersion.isNullOrBlank() || st.apkUrl.isNullOrBlank()) return false
+        val snap = store.snapshot(
+            listOf(
+                UPDATE_DISMISSED_KEY, UPDATE_DISMISSED_PATCH_KEY,
+                UPDATE_PROMPT_BACKOFF_FP_KEY, UPDATE_PROMPT_BACKOFF_UNTIL_KEY
+            )
+        )
+        val dismissedVersion = snap[UPDATE_DISMISSED_KEY]?.ifEmpty { null }
+        val dismissedPatch = snap[UPDATE_DISMISSED_PATCH_KEY]?.ifEmpty { null }
+        _state.update {
+            it.copy(dismissedVersion = dismissedVersion, dismissedPatch = dismissedPatch)
+        }
+        val wanted = autoUpdateWanted(
+            current = currentVersion(),
+            latest = st.latestVersion,
+            dismissedVersion = dismissedVersion,
+            installedFingerprint = st.installedFingerprint,
+            latestFingerprint = st.apkFingerprint,
+            dismissedPatch = dismissedPatch,
+            backoffFingerprint = memoryBackoffFp
+                ?: snap[UPDATE_PROMPT_BACKOFF_FP_KEY]?.ifEmpty { null },
+            backoffUntilMs = maxOf(
+                memoryBackoffUntil,
+                snap[UPDATE_PROMPT_BACKOFF_UNTIL_KEY]?.toLongOrNull() ?: 0L
+            ),
+            nowMs = System.currentTimeMillis()
+        )
+        if (!wanted) {
+            // Clear only transient deferral notes; a postponed or
+            // rollback message stays until the next wanted build.
+            val status = _state.value.autoStatus
+            if (status != null && (status.contains("waiting") ||
+                    status.contains("staged") || status.contains("ready to fetch"))
+            ) {
+                _state.update { it.copy(autoStatus = null) }
+            }
+            return false
+        }
+        // Staged rollout: automatic installs wait ~1 hour after the
+        // release/re-upload lands. Manual buttons bypass this.
+        if (!stagedRolloutReady(latestReleaseAtMs, System.currentTimeMillis())) {
+            _state.update {
+                it.copy(
+                    autoStatus = "Toolbox v${st.latestVersion} is out — " +
+                        "automatic update is staged for about an hour " +
+                        "after release (manual update works now)"
+                )
+            }
+            return true
+        }
+        if (!canInstall()) {
+            // Never auto-open system Settings; the banner/Settings
+            // manual flow is where the user grants this once.
+            _state.update {
+                it.copy(autoStatus = "Allow Toolbox to install updates in Settings > App Updates")
+            }
+            return false
+        }
+        val deferredReason = autoDownloadDeferredReason(
+            metered = isMeteredConnection(),
+            dataSaver = isDataSaverOn(),
+            batterySaver = isBatterySaverOn(),
+            batteryPercent = batteryPercent(),
+            charging = isCharging()
+        )
+        if (deferredReason != null) {
+            _state.update {
+                it.copy(autoStatus = "Update v${st.latestVersion} ready to fetch — $deferredReason")
+            }
+            return true
+        }
+        _state.update { it.copy(autoStatus = null) }
+        // Already downloaded and verified this exact build: just
+        // present it (e.g. the app was backgrounded when it finished).
+        val ready = _state.value.readyFile
+        if (ready != null && ready.exists() &&
+            downloadedFingerprint == st.apkFingerprint
+        ) {
+            return presentInstaller(ready)
+        }
+        if (_state.value.downloading) return false
+        // A failed automatic download of this exact build retries on
+        // the periodic cadence, not on every resume.
+        if (lastAutoAttemptFp == st.apkFingerprint &&
+            System.currentTimeMillis() - lastAutoAttemptAt < UPDATE_AUTO_DEFERRED_RETRY_MS
+        ) return true
+        lastAutoAttemptFp = st.apkFingerprint
+        lastAutoAttemptAt = System.currentTimeMillis()
+        Diagnostics.log("info", "auto-update: downloading Toolbox v${st.latestVersion}")
+        val file = downloadUpdate() ?: return false
+        downloadedFingerprint = _state.value.apkFingerprint
+        return presentInstaller(file)
+    }
+
+    private fun isMeteredConnection(): Boolean = try {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as? ConnectivityManager
+        cm?.isActiveNetworkMetered ?: false
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun isDataSaverOn(): Boolean = try {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as? ConnectivityManager
+        cm?.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun isBatterySaverOn(): Boolean = try {
+        val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        pm?.isPowerSaveMode ?: false
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun batteryIntent() = try {
+        appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun batteryPercent(): Int {
+        val intent = batteryIntent() ?: return -1
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        return if (level >= 0 && scale > 0) level * 100 / scale else -1
+    }
+
+    private fun isCharging(): Boolean {
+        val status = batteryIntent()
+            ?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        return status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+    }
+
+    /**
+     * Presents the verified APK to the system installer — but only
+     * while Toolbox is in the foreground. A download that finishes
+     * in the background waits quietly and is presented on the next
+     * opening/resume instead of hijacking whatever the user moved
+     * on to (Android also blocks background activity starts).
+     * Returns true when presentation is deferred (retry later).
+     */
+    private fun presentInstaller(file: File): Boolean {
+        if (!foreground) {
+            Diagnostics.log("info", "auto-update: verified build waiting for next opening")
+            return false
+        }
+        // Quiet restart: never interrupt fullscreen or Shawn's
+        // Tue-Sat 12:30-21:00 ET shift with the install prompt;
+        // the verified build waits for the next idle moment.
+        val quiet = isQuietHours(System.currentTimeMillis())
+        if (quiet || fullscreenProvider()) {
+            _state.update {
+                it.copy(
+                    autoStatus = "Update downloaded and verified — " +
+                        if (quiet) {
+                            "waiting until after your shift (9:00 PM ET) to install"
+                        } else {
+                            "waiting until you leave fullscreen to install"
+                        }
+                )
+            }
+            return true
+        }
+        try {
+            appContext.startActivity(installIntent(file))
+            noteInstallerPresented()
+            Diagnostics.log(
+                "info",
+                "auto-update: installer presented for Toolbox v${_state.value.latestVersion}"
+            )
+        } catch (e: Exception) {
+            Diagnostics.log("error", "auto-update: couldn't open installer: ${e.message}")
+            _state.update {
+                it.copy(autoStatus = "Couldn't open the installer — use Settings > App Updates")
+            }
+        }
+        return false
+    }
+
+    /**
+     * Records that the system install prompt is on screen (automatic
+     * or manual), so returning without installing can be told apart
+     * from installing: see [onForeground].
+     */
+    fun noteInstallerPresented() {
+        promptAwaitingReturn = true
+        promptWasCovered = false
+        promptFingerprint = _state.value.apkFingerprint
+        promptPackageSince = packageLastUpdateTime()
+    }
+
+    /** MainActivity resumed. Presents a waiting verified build, and
+     *  settles a dismissed install prompt into its backoff. */
+    fun onForeground() {
+        foreground = true
+        if (promptAwaitingReturn && promptWasCovered) {
+            promptAwaitingReturn = false
+            promptWasCovered = false
+            if (packageLastUpdateTime() == promptPackageSince) {
+                // Back from the installer with the package unchanged:
+                // the user dismissed/cancelled. Quiet this exact
+                // build for a day instead of re-presenting it on the
+                // next periodic pass; manual buttons still work, and
+                // a different build is never held back.
+                val fp = promptFingerprint
+                if (!fp.isNullOrBlank()) {
+                    // In memory first, synchronously: the resume pass
+                    // below must already see the backoff.
+                    memoryBackoffFp = fp
+                    memoryBackoffUntil =
+                        System.currentTimeMillis() + UPDATE_PROMPT_BACKOFF_MS
+                    scope.launch {
+                        store.setStringStateRaw(UPDATE_PROMPT_BACKOFF_FP_KEY, fp)
+                        store.setStringStateRaw(
+                            UPDATE_PROMPT_BACKOFF_UNTIL_KEY,
+                            (System.currentTimeMillis() + UPDATE_PROMPT_BACKOFF_MS).toString()
+                        )
+                    }
+                }
+                Diagnostics.log("info", "auto-update: install prompt dismissed; backing off")
+                _state.update {
+                    it.copy(
+                        autoStatus = "Update postponed — Toolbox will offer it again tomorrow"
+                    )
+                }
+            }
+        }
+        if (rollbackFile != null) presentRollback()
+        // A verified build that finished while backgrounded.
+        scope.launch {
+            runCatching {
+                hydrate()
+                maybeAutoInstall()
+            }
+        }
+    }
+
+    /** MainActivity paused (including the installer covering us). */
+    fun onBackground() {
+        foreground = false
+        if (promptAwaitingReturn) promptWasCovered = true
     }
 
     /**
@@ -401,6 +1035,11 @@ class UpdateManager private constructor(
             store.setStringStateRaw(UPDATE_RELEASE_URL_KEY, rel.releasePageUrl ?: "")
             store.setStringStateRaw(UPDATE_LATEST_FINGERPRINT_KEY, rel.apkFingerprint ?: "")
             store.setStringStateRaw(UPDATE_LATEST_DIGEST_KEY, rel.apkDigest ?: "")
+            latestReleaseAtMs = rel.releaseAtMs
+            if (rel.apkFingerprint != null) {
+                store.setStringStateRaw(UPDATE_CHANGELOG_KEY, rel.changelog)
+                store.setStringStateRaw(UPDATE_CHANGELOG_FOR_FP_KEY, rel.apkFingerprint)
+            }
             // Baseline: the first same-version check with patch
             // detection records the current asset as this install's
             // fingerprint (a patch shipped before that check cannot be
@@ -417,9 +1056,21 @@ class UpdateManager private constructor(
                 installed = rel.apkFingerprint
                 store.setStringStateRaw(UPDATE_INSTALLED_FINGERPRINT_KEY, installed)
             }
+            val result = when {
+                isUpdateAvailable(current, rel.version) ->
+                    "update v${rel.version} available"
+                patchAvailable(
+                    current, rel.version, installed,
+                    rel.apkFingerprint, _state.value.dismissedPatch
+                ) -> "patched build of v${rel.version} available"
+                else -> "up to date"
+            }
+            store.setStringStateRaw(UPDATE_LAST_RESULT_KEY, result)
             _state.update {
                 it.copy(
                     checking = false,
+                    lastCheckAtMs = System.currentTimeMillis(),
+                    lastCheckResult = result,
                     latestVersion = rel.version,
                     apkUrl = rel.apkUrl,
                     htmlUrl = rel.htmlUrl,
@@ -433,6 +1084,13 @@ class UpdateManager private constructor(
             return true
         } catch (e: Exception) {
             Diagnostics.log("error", "update check failed: ${e.message ?: e.javaClass.simpleName}")
+            store.setStringStateRaw(UPDATE_LAST_RESULT_KEY, "check failed")
+            _state.update {
+                it.copy(
+                    lastCheckAtMs = System.currentTimeMillis(),
+                    lastCheckResult = "check failed"
+                )
+            }
             _state.update {
                 it.copy(
                     checking = false,
@@ -480,7 +1138,18 @@ class UpdateManager private constructor(
      * generic "Download failed". (The check worked all along because
      * [autoCheck]/[checkNow] launch on this manager's own IO scope.)
      */
-    suspend fun downloadUpdate(retriedAfterMismatch: Boolean = false): File? {
+    suspend fun downloadUpdate(): File? {
+        // One download at a time: the automatic flow and a manual tap
+        // must never write the same file concurrently.
+        if (!downloadMutex.tryLock()) return null
+        try {
+            return downloadUpdateLocked(retriedAfterMismatch = false)
+        } finally {
+            downloadMutex.unlock()
+        }
+    }
+
+    private suspend fun downloadUpdateLocked(retriedAfterMismatch: Boolean): File? {
         val url = _state.value.apkUrl
         if (url.isNullOrEmpty()) {
             _state.update { it.copy(downloadError = "No APK was attached to that release.") }
@@ -527,7 +1196,8 @@ class UpdateManager private constructor(
                 val expectedDigest = _state.value.apkDigest
                 Diagnostics.log(
                     "error",
-                    "update download checksum mismatch; install cancelled " +
+                    "update download checksum mismatch; install cancelled, " +
+                        "staying on v${currentVersion()} (rollback) " +
                         "(expected ${expectedDigest?.take(19)}…, got ${downloadedSha.take(12)}…, " +
                         "${out.length()} bytes)"
                 )
@@ -540,7 +1210,7 @@ class UpdateManager private constructor(
                     _state.value.apkDigest != expectedDigest
                 ) {
                     Diagnostics.log("info", "release asset changed since last check; retrying download")
-                    return@withContext downloadUpdate(retriedAfterMismatch = true)
+                    return@withContext downloadUpdateLocked(retriedAfterMismatch = true)
                 }
                 _state.update {
                     it.copy(
@@ -550,11 +1220,37 @@ class UpdateManager private constructor(
                 }
                 return@withContext null
             }
-            val pkg = appContext.packageManager.getPackageArchiveInfo(
+            val archive = appContext.packageManager.getPackageArchiveInfo(
                 out.absolutePath, PackageManager.GET_META_DATA
-            )?.packageName
+            )
+            val pkg = archive?.packageName
+            // The archive must be this app AND the exact version the
+            // release promised — never a stale or swapped asset.
+            val archiveVersion = archive?.versionName
+            val expectedVersion = _state.value.latestVersion
+            if (pkg == appContext.packageName && archiveVersion != null &&
+                expectedVersion != null &&
+                compareVersions(archiveVersion, expectedVersion) != 0
+            ) {
+                Diagnostics.log(
+                    "error",
+                    "update download version v$archiveVersion != release v$expectedVersion; install cancelled"
+                )
+                out.delete()
+                _state.update {
+                    it.copy(
+                        downloading = false,
+                        downloadError = "That download wasn't the expected version — install cancelled."
+                    )
+                }
+                return@withContext null
+            }
             if (pkg != appContext.packageName) {
-                Diagnostics.log("error", "update download was not a Toolbox package; install cancelled")
+                Diagnostics.log(
+                    "error",
+                    "update download was not a Toolbox package; install " +
+                        "cancelled, staying on v${currentVersion()} (rollback)"
+                )
                 out.delete()
                 _state.update {
                     it.copy(
@@ -574,6 +1270,7 @@ class UpdateManager private constructor(
                     UPDATE_PENDING_SINCE_KEY, packageLastUpdateTime().toString()
                 )
             }
+            stashPreviousApk()
             _state.update { it.copy(downloading = false, downloadPercent = 100, readyFile = out) }
             Diagnostics.log("info", "update download verified: Toolbox v${_state.value.latestVersion}")
             out
@@ -587,6 +1284,36 @@ class UpdateManager private constructor(
             }
             null
         }
+        }
+    }
+
+    /**
+     * Copies the currently installed build aside before an install,
+     * so a same-versionCode patched build that crash-loops on first
+     * launch can roll back (see firstLaunchWatch). One copy only,
+     * deleted after a healthy first launch. Best-effort: a failed
+     * stash never blocks the update itself.
+     */
+    private fun stashPreviousApk() {
+        try {
+            val src = File(appContext.applicationInfo.sourceDir)
+            if (!src.exists()) return
+            val dir = File(appContext.filesDir, "updates").apply { mkdirs() }
+            val tmp = File(dir, "previous.apk.tmp")
+            src.inputStream().use { input ->
+                tmp.outputStream().use { output -> input.copyTo(output) }
+            }
+            val dest = File(dir, "previous.apk")
+            if (dest.exists()) dest.delete()
+            if (!tmp.renameTo(dest)) tmp.delete()
+            Diagnostics.log(
+                "info",
+                "auto-update: previous build v${currentVersion()} stashed for rollback"
+            )
+        } catch (e: Exception) {
+            Diagnostics.log(
+                "warn", "auto-update: could not stash previous build: ${e.message}"
+            )
         }
     }
 
@@ -611,6 +1338,9 @@ class UpdateManager private constructor(
     companion object {
         @Volatile
         private var instance: UpdateManager? = null
+
+        /** The shared manager if it exists yet (MainActivity lifecycle). */
+        fun peek(): UpdateManager? = instance
 
         /** One shared manager per process (Home + Settings + MainActivity). */
         fun get(appContext: Context, store: AppStore): UpdateManager =

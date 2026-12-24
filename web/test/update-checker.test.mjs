@@ -64,6 +64,10 @@ function makeElement() {
 function makeDocument(currentVersion, anchors) {
     const els = {};
     return {
+        hidden: false,
+        fullscreenElement: null,
+        addEventListener() {},
+        querySelectorAll: () => [],
         getElementById: id => els[id] || (els[id] = makeElement()),
         querySelector: sel => (sel === 'meta[name="version"]' ? { content: currentVersion } : null),
         createElement: () => { const el = makeElement(); anchors.push(el); return el; },
@@ -72,12 +76,29 @@ function makeDocument(currentVersion, anchors) {
     };
 }
 
-function makeDevice({ seed = {}, current = '1.2.0', fetchImpl }) {
+// Fixed clock: Mon 2026-12-28 15:00Z = 10:00 AM EST, outside quiet
+// hours, so auto-apply tests never depend on when they run.
+const FIXED_NOW = Date.parse('2026-12-28T15:00:00Z');
+class FakeDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [FIXED_NOW])); }
+    static now() { return FIXED_NOW; }
+}
+
+function makeDevice({ seed = {}, current = '1.2.0', fetchImpl, hosted = false }) {
     const localStorage = makeLocalStorage(seed);
     const anchors = [];
     const document = makeDocument(current, anchors);
-    const device = { localStorage, document, calls: [], anchors, objectUrls: [],
-        installedAtSave: [] };
+    const sessionStorage = makeLocalStorage();
+    const location = {
+        hostname: hosted ? 'shawnrodis.github.io' : '',
+        pathname: hosted ? '/Toolbox/' : '/Toolbox_v1.3.21.html',
+        replacedWith: null,
+        replace(url) { this.replacedWith = url; }
+    };
+    const navigator = { connection: {} };
+    const windowStub = { scrollY: 0, scrollTo() {} };
+    const device = { localStorage, sessionStorage, document, location,
+        calls: [], anchors, objectUrls: [], installedAtSave: [] };
     const urlStub = {
         createObjectURL: blob => {
             device.objectUrls.push(blob);
@@ -95,13 +116,18 @@ function makeDevice({ seed = {}, current = '1.2.0', fetchImpl }) {
     };
     const factory = new Function(
         'localStorage', 'document', 'fetch', 'URL', 'crypto', 'Blob',
+        'location', 'navigator', 'sessionStorage', 'window', 'Date',
         chunk + '\n;return { updateCompareVersions, updateVersionParts, updateIsAvailable,' +
         ' updatePickAssets, updateBannerVisible, updatePatchAvailable,' +
         ' updateAssetFingerprint, updateRunCheck, updateDownloadNow,' +
-        ' updateReinstallNow, updateCheckNow, updateDismissBanner, toolboxVersion };'
+        ' updateReinstallNow, updateCheckNow, updateDismissBanner, toolboxVersion,' +
+        ' updateCheckDelayMs, updateAutoWanted, updateAutoDeferredReason,' +
+        ' updateQuietHours, updateStagedReady, updateChangelogExcerpt,' +
+        ' updateIsHostedPages, updateMaybeAutoApply };'
     );
     device.api = factory(localStorage, document, fetchStub, urlStub,
-        globalThis.crypto, globalThis.Blob);
+        globalThis.crypto, globalThis.Blob, location, navigator,
+        sessionStorage, windowStub, FakeDate);
     return device;
 }
 
@@ -195,8 +221,11 @@ console.log('U4: auto-check on load populates state; manual failure is reported;
     check('auto-check hit the GitHub latest-release endpoint',
         d.calls.some(c => c.url === 'https://api.github.com/repos/shawnrodis/toolbox/releases/latest'));
     check('html asset url cached', d.localStorage.getItem('toolbox_update_html_url') === 'https://example.com/Toolbox_v9.9.9.html');
-    await waitFor(() => d.document._els['update-status'].textContent === 'Update available: v9.9.9');
-    check('status shows the available update', true);
+    await waitFor(() => d.document._els['update-status'].textContent.includes('could not be verified'));
+    check('auto download unverified: nothing applied, status says so', true);
+    check('diagnostics line has version + last check + result',
+        d.document._els['diag-update-line'].textContent.includes('Toolbox v1.2.0') &&
+        d.document._els['diag-update-line'].textContent.includes('update v9.9.9 available'));
     check('download button points at the html asset',
         d.document._els['update-download'].href === 'https://example.com/Toolbox_v9.9.9.html');
     check('banner visible', !d.document._els['update-banner']._classes.has('hidden'));
@@ -245,8 +274,8 @@ console.log('U6: same-version patch detection (v1.3.21)');
         seed: { toolbox_update_installed_fingerprint: fp('1.3.21') },
         fetchImpl: async () => jsonRes(rel())
     });
-    await waitFor(() => d.document._els['update-status'].textContent.includes('Patched build'));
-    check('patched build status shown', true);
+    await waitFor(() => d.document._els['update-status'].textContent.includes('could not be verified'));
+    check('patched build auto-attempt unverified: stays on current build', true);
     check('banner visible for patch', !d.document._els['update-banner']._classes.has('hidden'));
     check('download points at patched html',
         d.document._els['update-download'].href === 'https://example.com/Toolbox_v1.3.21.html');
@@ -300,16 +329,24 @@ console.log('U7: verified download (size + SHA-256 vs fingerprint)');
             throw new Error('CORS blocked');
         }
     });
-    await waitFor(() => d.document._els['update-status'].textContent.includes('Patched build'));
+    // v1.3.22: the verified patched build is saved automatically,
+    // with no button press. It is not marked installed until opened.
+    await waitFor(() => d.anchors.length === 1);
+    check('auto-save with no press, verified bytes, asset name',
+        d.anchors[0].href === 'blob:stub-1' &&
+        d.anchors[0].download === 'Toolbox_v1.3.21.html' && d.anchors[0].clicked &&
+        d.objectUrls.length === 1 && d.objectUrls[0].size === payload.byteLength);
+    check('auto-save does not mark the build installed',
+        d.localStorage.getItem('toolbox_update_installed_fingerprint') === oldFp);
+    await waitFor(() => d.document._els['update-status'].textContent.includes('open it to finish'));
+    check('status states the browser limit plainly', true);
+    // The manual button remains and still works.
     let prevented = false;
     const ok = await d.api.updateDownloadNow({ preventDefault: () => { prevented = true; } });
     check('download click is intercepted', prevented);
-    check('verified download reports success', ok === true);
-    check('saved through an object URL with the asset name',
-        d.anchors.length === 1 && d.anchors[0].href === 'blob:stub-1' &&
-        d.anchors[0].download === 'Toolbox_v1.3.21.html' && d.anchors[0].clicked);
-    check('saved blob is the verified bytes', d.objectUrls.length === 1 &&
-        d.objectUrls[0].size === payload.byteLength);
+    check('verified manual download reports success', ok === true);
+    check('manual save is a second verified save',
+        d.anchors.length === 2 && d.anchors[1].href === 'blob:stub-2');
     check('installed fingerprint was still the old build at save time',
         d.installedAtSave[0] === oldFp);
     check('installed fingerprint recorded after the verified save',
@@ -329,7 +366,9 @@ console.log('U7: verified download (size + SHA-256 vs fingerprint)');
             throw new Error('CORS blocked');
         }
     });
-    await waitFor(() => d2.document._els['update-status'].textContent.includes('Patched build'));
+    await waitFor(() => d2.document._els['update-status'].textContent.includes('could not be verified'));
+    check('auto mismatch saves nothing (rollback: stay on current build)',
+        d2.anchors.length === 0);
     const ok2 = await d2.api.updateDownloadNow({ preventDefault: () => {} });
     check('mismatched download is not verified', ok2 === false);
     check('no object URL save on mismatch', d2.objectUrls.length === 0);
@@ -352,14 +391,106 @@ console.log('U7: verified download (size + SHA-256 vs fingerprint)');
             throw new Error('CORS blocked');
         }
     });
-    await waitFor(() => d3.document._els['update-status'].textContent.includes('Patched build'));
+    await waitFor(() => d3.anchors.length === 1); // automatic save first
     await d3.api.updateReinstallNow();
-    check('reinstall saves the verified file',
-        d3.anchors.length === 1 && d3.anchors[0].href === 'blob:stub-1' &&
-        d3.anchors[0].download === 'Toolbox_v1.3.21.html');
+    check('reinstall saves the verified file again (manual bypass)',
+        d3.anchors.length === 2 && d3.anchors[1].href === 'blob:stub-2' &&
+        d3.anchors[1].download === 'Toolbox_v1.3.21.html');
     check('reinstall records the fingerprint only after saving',
         d3.installedAtSave[0] === oldFp &&
         d3.localStorage.getItem('toolbox_update_installed_fingerprint') === newFp);
+}
+
+// ---------------------------------------------------------------- U8
+console.log('U8: automatic scheduling / decision / quiet / staged (v1.3.22)');
+{
+    const d = makeDevice({ fetchImpl: async () => jsonRes(FIXTURE) });
+    const delay = d.api.updateCheckDelayMs;
+    check('success delay is ~4h + jitter',
+        delay(0, 0) === 4 * 3600e3 && delay(0, 1) === 4.5 * 3600e3);
+    check('failure backoff doubles to the cadence',
+        delay(1, 0) === 1800e3 && delay(2, 0) === 3600e3 &&
+        delay(3, 0) === 7200e3 && delay(20, 0) === 4 * 3600e3);
+    const info = { version: '9.9.9', htmlUrl: 'https://example.com/x.html',
+        fingerprint: 'Toolbox_v9.9.9.html|1|t|sha256:abc' };
+    check('auto wanted for undismissed newer',
+        d.api.updateAutoWanted('1.2.0', info, null, null, null, null, 0, FIXED_NOW));
+    check('banner dismissal stops auto for that version',
+        !d.api.updateAutoWanted('1.2.0', info, '9.9.9', null, null, null, 0, FIXED_NOW));
+    check('recent auto attempt backs off that exact build',
+        !d.api.updateAutoWanted('1.2.0', info, null, null, null,
+            info.fingerprint, FIXED_NOW - 3600e3, FIXED_NOW));
+    check('attempt backoff expires after a day',
+        d.api.updateAutoWanted('1.2.0', info, null, null, null,
+            info.fingerprint, FIXED_NOW - 25 * 3600e3, FIXED_NOW));
+    const reason = d.api.updateAutoDeferredReason;
+    check('deferred: hidden/fullscreen/quiet/save-data/2g/low battery',
+        !!reason({ hidden: true }) && !!reason({ fullscreen: true }) &&
+        !!reason({ quiet: true }) && !!reason({ saveData: true }) &&
+        !!reason({ effectiveType: '2g' }) &&
+        !!reason({ batteryLevel: 0.1, charging: false }));
+    check('not deferred: visible, charged or unknown battery',
+        reason({}) === null &&
+        reason({ batteryLevel: 0.1, charging: true }) === null &&
+        reason({ batteryLevel: null }) === null);
+    const q = iso => d.api.updateQuietHours(new Date(iso));
+    check('quiet hours Tue-Sat 12:30-21:00 ET',
+        q('2026-12-24T18:00:00Z') === true &&   // Thu 1 PM EST
+        q('2026-12-24T17:29:00Z') === false &&  // Thu 12:29 PM
+        q('2026-12-25T02:00:00Z') === false &&  // Thu 9 PM
+        q('2026-12-28T18:00:00Z') === false &&  // Mon 1 PM
+        q('2026-12-26T18:00:00Z') === true);    // Sat 1 PM
+    check('staged rollout waits ~1h, unknown time never blocks',
+        d.api.updateStagedReady(FIXED_NOW, FIXED_NOW) === false &&
+        d.api.updateStagedReady(FIXED_NOW - 3600e3, FIXED_NOW) === true &&
+        d.api.updateStagedReady(0, FIXED_NOW) === true);
+    check('changelog excerpt strips markdown',
+        d.api.updateChangelogExcerpt("## What's new\n**Faster** [sync](https://x).") ===
+            "What's new Faster sync.");
+    check('hosted Pages detection',
+        d.api.updateIsHostedPages({ hostname: 'shawnrodis.github.io', pathname: '/Toolbox/' }) &&
+        !d.api.updateIsHostedPages({ hostname: '', pathname: '/Toolbox_v1.3.22.html' }));
+}
+
+// ---------------------------------------------------------------- U9
+console.log('U9: hosted auto-apply reloads into the verified build');
+{
+    const payload = new TextEncoder().encode('<html>new Toolbox</html>');
+    const sha = createHash('sha256').update(payload).digest('hex');
+    const oldFp = 'Toolbox_v1.3.21.html|100|2026-12-19T00:00:00Z|sha256:aaa';
+    const newFp = 'Toolbox_v1.3.21.html|' + payload.byteLength +
+        '|2026-12-20T00:00:00Z|sha256:' + sha;
+    const rel = {
+        tag_name: 'v1.3.21', html_url: 'https://example.com/rel',
+        published_at: '2026-12-20T00:00:00Z', body: '## Notes\nAutomatic updates.',
+        assets: [{ name: 'Toolbox_v1.3.21.html', size: payload.byteLength,
+            updated_at: '2026-12-20T00:00:00Z', digest: 'sha256:' + sha,
+            browser_download_url: 'https://example.com/Toolbox_v1.3.21.html' }]
+    };
+    const bufRes = bytes => ({ ok: true, status: 200,
+        arrayBuffer: async () => bytes.buffer.slice(
+            bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
+    const d = makeDevice({
+        current: '1.3.21', hosted: true,
+        seed: { toolbox_update_installed_fingerprint: oldFp },
+        fetchImpl: async url => {
+            if (url.includes('api.github.com')) return jsonRes(rel);
+            if (url === 'https://shawnrodis.github.io/Toolbox/') return bufRes(payload);
+            throw new Error('CORS blocked');
+        }
+    });
+    await waitFor(() => d.location.replacedWith !== null);
+    check('reloads to cache-busted hosted page with no press',
+        d.location.replacedWith ===
+            'https://shawnrodis.github.io/Toolbox/?v=1.3.21-' + sha.slice(0, 12));
+    check('installed fingerprint + first-launch watch recorded',
+        d.localStorage.getItem('toolbox_update_installed_fingerprint') === newFp &&
+        d.localStorage.getItem('toolbox_update_first_launch_fp') === newFp);
+    check('place snapshot saved for restore',
+        d.sessionStorage.getItem('toolbox_update_restore_state') !== null);
+    check('changelog stored for the after-update note',
+        d.localStorage.getItem('toolbox_update_changelog') === 'Notes Automatic updates.');
+    check('no file save on the hosted copy', d.anchors.length === 0);
 }
 
 console.log(failures === 0 ? '\nALL PASS' : '\n' + failures + ' FAILURE(S)');

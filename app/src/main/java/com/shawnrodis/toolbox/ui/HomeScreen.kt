@@ -183,14 +183,47 @@ fun HomeScreen(store: AppStore, homeView: String, onOpen: (String) -> Unit) {
         Text("Toolbox", style = MaterialTheme.typography.headlineMedium)
         // v1.2.0: calm update notice — shown only when a newer release
         // exists and this version hasn't been dismissed (per-version
-        // dismissal in toolbox_update_dismissed). Details live in
-        // Settings → App updates.
+        // dismissal in toolbox_update_dismissed). Since v1.3.22 the
+        // build also downloads and presents the installer on its
+        // own; dismissing here stops that for this exact build too.
+        // Details live in Settings → App updates.
         val updates = remember { UpdateManager.get(context.applicationContext, store) }
         val updateState by updates.state.collectAsState()
         val dismissed by store.stringState(UPDATE_DISMISSED_KEY, "").collectAsState(initial = "")
         val dismissedPatch by store.stringState(UPDATE_DISMISSED_PATCH_KEY, "")
             .collectAsState(initial = "")
         val currentVersion = remember { updates.currentVersion() }
+        // v1.3.22: dismissible changelog note after an automatic
+        // update lands (stored by the previous copy's check).
+        val changelogNote = updateState.changelogNote
+        if (changelogNote != null) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer
+                ),
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp)
+                ) {
+                    Text(
+                        changelogNote,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { updates.dismissChangelog() }) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Dismiss update note",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
         val latestVersion = updateState.latestVersion
         val newerAvailable = isUpdateAvailable(currentVersion, latestVersion)
         if (updateBannerVisible(
@@ -217,8 +250,8 @@ fun HomeScreen(store: AppStore, homeView: String, onOpen: (String) -> Unit) {
                     )
                     Spacer(Modifier.size(8.dp))
                     Text(
-                        if (newerAvailable) "Toolbox v$latestVersion is available"
-                        else "A patched build of Toolbox v$latestVersion is available",
+                        if (newerAvailable) "Toolbox v$latestVersion is available — updating automatically"
+                        else "A patched build of Toolbox v$latestVersion is available — updating automatically",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.weight(1f)

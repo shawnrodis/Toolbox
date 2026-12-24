@@ -93,6 +93,19 @@ import com.shawnrodis.toolbox.ui.theme.ToolboxNativeTheme
  * fullscreen -> immersive mode, in-app toast overlay, bundled Inter/Fredoka.
  */
 class MainActivity : ComponentActivity() {
+    // v1.3.22 automatic updates: the installer prompt is only ever
+    // presented while Toolbox is in the foreground, and returning
+    // from a dismissed prompt backs that build off (UpdateChecker).
+    override fun onResume() {
+        super.onResume()
+        UpdateManager.peek()?.onForeground()
+    }
+
+    override fun onPause() {
+        UpdateManager.peek()?.onBackground()
+        super.onPause()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Diagnostics: uncaught-exception logger first, then the
@@ -105,10 +118,17 @@ class MainActivity : ComponentActivity() {
             // tick) — the native syncStartup()/syncApplySchedule() at boot.
             val sync = remember { SyncManager.get(applicationContext, store) }
             LaunchedEffect(Unit) { sync.start() }
-            // v1.2.0: update checker — a silent check on every
-            // opening against the GitHub Releases API.
+            // v1.3.22: automatic updates — check on every fresh
+            // opening and periodically while open, download + verify
+            // in the background, present the system installer with
+            // no button press (Android still asks to confirm).
             val updates = remember { UpdateManager.get(applicationContext, store) }
-            LaunchedEffect(Unit) { updates.autoCheck() }
+            updates.fullscreenProvider = { FullscreenState.active.value }
+            LaunchedEffect(Unit) {
+                // First onResume ran before the manager existed.
+                updates.onForeground()
+                updates.startAutoUpdate()
+            }
             val settings by store.settings.collectAsState(initial = AppSettings())
             LaunchedEffect(Unit) {
                 Diagnostics.init(
