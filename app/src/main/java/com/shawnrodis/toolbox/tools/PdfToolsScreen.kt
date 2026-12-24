@@ -147,13 +147,22 @@ private fun rememberPdfPageBitmap(context: Context, file: QueuedFile?, page: Int
     return bmp
 }
 
-/** Decodes an image file off the main thread (preview use). */
+/**
+ * Decodes an image file off the main thread (preview use), sampled
+ * near display size (v1.3.22 patch): previews are at most a card
+ * wide and 220dp x preview-scale tall, so a 50 MP photo decodes to
+ * ~2040x1530 (~12 MB) instead of ~200 MB held for a thumbnail. The
+ * OCR path still decodes at full resolution — it needs the pixels.
+ */
 @Composable
 private fun rememberImageBitmap(context: Context, file: QueuedFile?): Bitmap? {
     val bmp by produceState<Bitmap?>(initialValue = null, file?.uri) {
         value = if (file == null || !file.isImage()) null else try {
             withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(file.uri)?.use { BitmapFactory.decodeStream(it) }
+                decodeSampledBitmap(
+                    context.contentResolver, file.uri,
+                    reqW = 1024, reqH = 1024, maxDim = 2048
+                )
             }
         } catch (e: Exception) {
             null

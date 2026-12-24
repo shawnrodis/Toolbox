@@ -124,6 +124,7 @@ function makeDevice({ seed = {}, current = '1.2.0', fetchImpl, hosted = false })
         ' updateCheckDelayMs, updateAutoWanted, updateAutoDeferredReason,' +
         ' updateDownloadDeferredReason,' +
         ' updateApplyDeferredReason, updateChangelogExcerpt,' +
+        ' updateWarmResumeRecheckDue,' +
         ' updateIsHostedPages, updateMaybeAutoApply };'
     );
     device.api = factory(localStorage, document, fetchStub, urlStub,
@@ -442,6 +443,11 @@ console.log('U8: automatic scheduling / decision (v1.3.22)');
     check('changelog excerpt strips markdown',
         d.api.updateChangelogExcerpt("## What's new\n**Faster** [sync](https://x).") ===
             "What's new Faster sync.");
+    check('warm-resume recheck due only after about an hour',
+        !d.api.updateWarmResumeRecheckDue(FIXED_NOW - 59 * 60e3, FIXED_NOW) &&
+        d.api.updateWarmResumeRecheckDue(FIXED_NOW - 3600e3, FIXED_NOW) &&
+        d.api.updateWarmResumeRecheckDue(0, FIXED_NOW) &&
+        !d.api.updateWarmResumeRecheckDue(FIXED_NOW + 60e3, FIXED_NOW));
     check('hosted Pages detection',
         d.api.updateIsHostedPages({ hostname: 'shawnrodis.github.io', pathname: '/Toolbox/' }) &&
         !d.api.updateIsHostedPages({ hostname: '', pathname: '/Toolbox_v1.3.22.html' }));

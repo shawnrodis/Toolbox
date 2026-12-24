@@ -152,6 +152,42 @@ fun fingerprintVersion(fingerprint: String?): String? =
     fingerprint?.substringBefore('|')?.let { assetNameVersion(it) }
 
 /**
+ * True when offering [latestFingerprint] over the installed build
+ * would be an ABI split -> universal downgrade: the arm64 split is
+ * versionCode base+1 and the universal is base (see build.gradle),
+ * so a SAME-version universal asset can never install over a split
+ * install — Android refuses it as a downgrade. That happens when a
+ * same-version re-upload drops the split asset (the updater then
+ * falls back to the universal name); without this guard the patch
+ * looks perpetually available and the automatic flow re-downloads
+ * and re-presents a build Android will always refuse. A newer
+ * release's universal has a higher base and installs fine.
+ */
+fun splitToUniversalDowngrade(
+    current: String,
+    latest: String?,
+    installedFingerprint: String?,
+    latestFingerprint: String?
+): Boolean {
+    if (latest.isNullOrBlank() || compareVersions(latest, current) != 0) return false
+    val installedName = installedFingerprint?.substringBefore('|') ?: return false
+    val latestName = latestFingerprint?.substringBefore('|') ?: return false
+    return installedName.endsWith("_arm64-v8a.apk") &&
+        latestName.endsWith(".apk") && !latestName.endsWith("_arm64-v8a.apk")
+}
+
+/**
+ * True when a downloaded archive's versionCode is lower than the
+ * installed build's (Android will refuse it as a downgrade), or
+ * unreadable (fail closed). The post-download belt to
+ * [splitToUniversalDowngrade]'s pre-download guard: it also covers
+ * a future release whose versionCode scheme breaks the base+offset
+ * assumption, and the manual reinstall path.
+ */
+fun isVersionCodeDowngrade(archiveVersionCode: Long, installedVersionCode: Long): Boolean =
+    archiveVersionCode <= 0 || archiveVersionCode < installedVersionCode
+
+/**
  * True when the latest release is the SAME version as installed but its
  * asset fingerprint differs from the installed build's, and that exact
  * asset was not dismissed. An installed fingerprint from another version
@@ -170,7 +206,12 @@ fun patchAvailable(
         fingerprintVersion(installedFingerprint)?.let { compareVersions(it, current) == 0 } == true &&
         !latestFingerprint.isNullOrBlank() &&
         latestFingerprint != installedFingerprint &&
-        latestFingerprint != dismissedPatch
+        latestFingerprint != dismissedPatch &&
+        // A same-version universal asset over a split install is a
+        // versionCode downgrade Android refuses; never offer it.
+        !splitToUniversalDowngrade(
+            current, latest, installedFingerprint, latestFingerprint
+        )
 
 /** Home banner: an undismissed newer version, or an undismissed patch. */
 fun updateBannerVisible(
@@ -224,6 +265,26 @@ const val UPDATE_AUTO_DEFERRED_RETRY_MS = 30L * 60 * 1000
 const val UPDATE_PROMPT_BACKOFF_MS = 24L * 60 * 60 * 1000
 
 /**
+ * Warm-resume recheck threshold: returning to a process that stayed
+ * alive in the background rechecks when the last check is older
+ * than this, instead of waiting out the periodic delay (whose
+ * timer freezes while the process is cached, so a phone that kept
+ * Toolbox warm for a day would otherwise resume on a day-old check
+ * and only recheck hours later).
+ */
+const val UPDATE_WARM_RESUME_RECHECK_MS = 60L * 60 * 1000
+
+/**
+ * True when a warm resume should recheck now: no check has ever run
+ * ([lastCheckAtMs] <= 0 — the fresh-opening check covers that case
+ * and the duplicate-check guard collapses the overlap), or the last
+ * check is at least [UPDATE_WARM_RESUME_RECHECK_MS] old. A clock
+ * that moved backwards is never due.
+ */
+fun warmResumeRecheckDue(lastCheckAtMs: Long, nowMs: Long): Boolean =
+    lastCheckAtMs <= 0 || nowMs - lastCheckAtMs >= UPDATE_WARM_RESUME_RECHECK_MS
+
+/**
  * Delay before the next automatic check. Success: the ~4-hour cadence
  * plus jitter. Failure: 30 min doubling per consecutive failure,
  * capped at the cadence, plus jitter. [jitterFraction] is 0.0..1.0
@@ -257,6 +318,14 @@ fun autoUpdateWanted(
     backoffUntilMs: Long,
     nowMs: Long
 ): Boolean {
+    // An exact asset recorded as dismissed is never auto-fetched
+    // again, newer version or patch: the post-download downgrade
+    // guard records refused assets this way so they cannot loop.
+    // (The banner/manual buttons are unaffected; a re-uploaded
+    // asset is a different fingerprint and is offered normally.)
+    if (!latestFingerprint.isNullOrBlank() &&
+        latestFingerprint == dismissedPatch
+    ) return false
     val wanted = updateBannerVisible(
         current, latest, dismissedVersion,
         installedFingerprint, latestFingerprint, dismissedPatch
@@ -433,6 +502,11 @@ class UpdateManager private constructor(
     @Volatile private var lastAutoAttemptFp: String? = null
     @Volatile private var lastAutoAttemptAt = 0L
     @Volatile private var rollbackFile: File? = null
+    // Last completed check (any kind), for collapsing duplicate
+    // automatic checks that race on a fresh opening / warm resume.
+    @Volatile private var lastCheckFinishedAtMs = 0L
+    @Volatile private var lastCheckOk = false
+    private val checkClaimLock = Any()
 
     /** Set by MainActivity: true while the app is fullscreen. The
      *  automatic install prompt waits for a non-fullscreen moment. */
@@ -444,6 +518,14 @@ class UpdateManager private constructor(
         appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName ?: ""
     } catch (e: Exception) {
         ""
+    }
+
+    private fun currentVersionCode(): Long = try {
+        @Suppress("DEPRECATION")
+        appContext.packageManager
+            .getPackageInfo(appContext.packageName, 0).versionCode.toLong()
+    } catch (e: Exception) {
+        -1L
     }
 
     private fun packageLastUpdateTime(): Long = try {
@@ -951,10 +1033,23 @@ class UpdateManager private constructor(
             }
         }
         if (rollbackFile != null) presentRollback()
-        // A verified build that finished while backgrounded.
+        // A verified build that finished while backgrounded, and the
+        // warm-resume recheck: a process kept alive in the
+        // background resumes on however old its last check is (the
+        // periodic delay freezes while the process is cached), so
+        // recheck on resume when that check is over an hour old
+        // instead of waiting out the rest of the ~4-hour cadence.
+        // The duplicate-check guard collapses this with the
+        // fresh-opening check when both race.
         scope.launch {
             runCatching {
                 hydrate()
+                if (warmResumeRecheckDue(
+                        _state.value.lastCheckAtMs, System.currentTimeMillis()
+                    )
+                ) {
+                    check(manual = false)
+                }
                 maybeAutoInstall()
             }
         }
@@ -999,6 +1094,29 @@ class UpdateManager private constructor(
             }
             return null
         }
+        if (splitToUniversalDowngrade(
+                current, latest, st.installedFingerprint, st.apkFingerprint
+            )
+        ) {
+            // The release has no arm64 split asset, so the only APK
+            // on offer is the universal build — a versionCode
+            // downgrade over this split install that Android would
+            // refuse. Say so instead of downloading it to fail.
+            Diagnostics.log(
+                "warn",
+                "reinstall skipped: v$latest universal APK cannot install " +
+                    "over the arm64 split build"
+            )
+            _state.update {
+                it.copy(
+                    note = null,
+                    error = "This copy is the arm64 build, and the v$latest " +
+                        "release only has the universal APK, which Android " +
+                        "will not install over it. Nothing was downloaded."
+                )
+            }
+            return null
+        }
         _state.update {
             it.copy(
                 note = if (compareVersions(latest, current) > 0) {
@@ -1011,6 +1129,12 @@ class UpdateManager private constructor(
         return downloadUpdate()
     }
 
+    /** Result of a check that finished moments ago, or null. */
+    private fun recentCheckResult(): Boolean? =
+        if (lastCheckFinishedAtMs > 0 &&
+            System.currentTimeMillis() - lastCheckFinishedAtMs < 30_000L
+        ) lastCheckOk else null
+
     /**
      * Fetches the latest release info. Returns true on success.
      * The HTTP call runs on IO no matter which dispatcher the caller
@@ -1018,14 +1142,36 @@ class UpdateManager private constructor(
      * a blocking call there dies with NetworkOnMainThreadException,
      * leaving stale release info (and a stale asset digest) behind.
      */
-    private suspend fun check(manual: Boolean): Boolean {
+    private suspend fun check(manual: Boolean, force: Boolean = false): Boolean {
+        // Claim the check atomically. Automatic callers that lose
+        // the claim (the fresh-opening loop and the warm-resume
+        // recheck racing, or either racing the periodic tick) wait
+        // for the winner and take its result instead of asking
+        // GitHub twice; manual callers still run their own check
+        // afterwards, as before. [force] is the checksum-mismatch
+        // refresh, which must re-ask even moments after a check.
         var waited = 0
-        while (_state.value.checking && waited < 300) {
+        while (true) {
+            if (!manual && !force) recentCheckResult()?.let { return it }
+            val claimed = synchronized(checkClaimLock) {
+                if (_state.value.checking) {
+                    false
+                } else {
+                    _state.update {
+                        it.copy(
+                            checking = true,
+                            error = if (manual) null else it.error,
+                            lastCheckAtMs = System.currentTimeMillis()
+                        )
+                    }
+                    true
+                }
+            }
+            if (claimed) break
+            if (waited >= 300) return false
             delay(100)
             waited++
         }
-        if (_state.value.checking) return false
-        _state.update { it.copy(checking = true, error = if (manual) null else it.error) }
         // Stamp the attempt time up front, before the network call.
         store.setStringStateRaw(UPDATE_LAST_CHECK_KEY, System.currentTimeMillis().toString())
         try {
@@ -1093,6 +1239,8 @@ class UpdateManager private constructor(
                     error = null
                 )
             }
+            lastCheckOk = true
+            lastCheckFinishedAtMs = System.currentTimeMillis()
             return true
         } catch (e: Exception) {
             Diagnostics.log("error", "update check failed: ${e.message ?: e.javaClass.simpleName}")
@@ -1113,6 +1261,8 @@ class UpdateManager private constructor(
                     }
                 )
             }
+            lastCheckOk = false
+            lastCheckFinishedAtMs = System.currentTimeMillis()
             return false
         }
     }
@@ -1218,7 +1368,7 @@ class UpdateManager private constructor(
                 // since the last successful check (same-version patch),
                 // making the stored digest stale. Refresh the release
                 // info once and retry against the fresh digest.
-                if (!retriedAfterMismatch && check(manual = false) &&
+                if (!retriedAfterMismatch && check(manual = false, force = true) &&
                     _state.value.apkDigest != expectedDigest
                 ) {
                     Diagnostics.log("info", "release asset changed since last check; retrying download")
@@ -1268,6 +1418,39 @@ class UpdateManager private constructor(
                     it.copy(
                         downloading = false,
                         downloadError = "That download wasn't a Toolbox package — install cancelled."
+                    )
+                }
+                return@withContext null
+            }
+            // Downgrade guard: Android refuses an archive whose
+            // versionCode is below the installed build's (the
+            // same-version universal APK over an arm64 split install
+            // is exactly that). Refuse it here instead of presenting
+            // an installer that will fail, and record the exact asset
+            // as dismissed so the automatic flow never re-downloads
+            // it in a loop; a re-uploaded asset is a different
+            // fingerprint and is offered normally.
+            @Suppress("DEPRECATION")
+            val archiveCode = archive?.versionCode?.toLong() ?: -1L
+            if (isVersionCodeDowngrade(archiveCode, currentVersionCode())) {
+                Diagnostics.log(
+                    "error",
+                    "update download versionCode $archiveCode is below the " +
+                        "installed ${currentVersionCode()}; install cancelled " +
+                        "(Android would refuse it as a downgrade)"
+                )
+                out.delete()
+                val refusedFp = _state.value.apkFingerprint
+                if (!refusedFp.isNullOrBlank()) {
+                    store.setStringStateRaw(UPDATE_DISMISSED_PATCH_KEY, refusedFp)
+                }
+                _state.update {
+                    it.copy(
+                        downloading = false,
+                        dismissedPatch = refusedFp ?: it.dismissedPatch,
+                        downloadError = "That build is older than the copy " +
+                            "installed (Android will not install it over this " +
+                            "one) — install cancelled."
                     )
                 }
                 return@withContext null

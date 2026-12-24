@@ -2,7 +2,6 @@ package com.shawnrodis.toolbox.tools
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Matrix
@@ -128,11 +127,20 @@ private fun colorToHex(c: Color): String = String.format(
     (c.red * 255).roundToInt(), (c.green * 255).roundToInt(), (c.blue * 255).roundToInt()
 )
 
-/** Loads a bitmap honouring EXIF orientation (source: createImageBitmap 'from-image'). */
+/**
+ * Loads a bitmap honouring EXIF orientation (source: createImageBitmap
+ * 'from-image'), sampled near the export size (v1.3.22 patch): the
+ * decode keeps both axes at or above SQ_EXPORT when the photo allows
+ * (fit needs the long axis at export resolution, fill-and-crop the
+ * short one), so the 2048x2048 PNG export is unchanged, while a
+ * 50 MP photo is held at ~50 MB instead of ~200 MB. The long-axis
+ * cap bounds extreme-aspect photos. Zooming past the sampled
+ * headroom upscales the sampled pixels, as any sampled decode does.
+ */
 private fun loadOrientedBitmap(context: Context, uri: Uri): Bitmap? {
-    val raw = context.contentResolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it)
-    } ?: return null
+    val raw = decodeSampledBitmap(
+        context.contentResolver, uri, SQ_EXPORT, SQ_EXPORT, maxDim = 8192
+    ) ?: return null
     val orientation = try {
         context.contentResolver.openInputStream(uri)?.use {
             ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
@@ -151,7 +159,11 @@ private fun loadOrientedBitmap(context: Context, uri: Uri): Bitmap? {
         ExifInterface.ORIENTATION_TRANSVERSE -> { m.postRotate(270f); m.postScale(-1f, 1f) }
         else -> return raw
     }
-    return Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+    val oriented = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+    // The un-rotated copy is dead weight once the oriented one exists
+    // (it used to linger until GC alongside it).
+    if (oriented !== raw) raw.recycle()
+    return oriented
 }
 
 private fun displayName(context: Context, uri: Uri): String {
