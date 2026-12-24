@@ -9414,7 +9414,7 @@ function updateAssetFingerprint(a) {
 function updatePickAssets(json) {
     if (!json || !json.tag_name) return null;
     const version = String(json.tag_name).replace(/^v/i, '');
-    let apkUrl = null, htmlUrl = null, fingerprint = null, assetAtMs = 0;
+    let apkUrl = null, htmlUrl = null, fingerprint = null;
     const assets = Array.isArray(json.assets) ? json.assets : [];
     for (const a of assets) {
         if (!a || !a.name || !a.browser_download_url) continue;
@@ -9422,13 +9422,11 @@ function updatePickAssets(json) {
         if (htmlUrl === null && a.name === 'Toolbox_v' + version + '.html') {
             htmlUrl = a.browser_download_url;
             fingerprint = updateAssetFingerprint(a);
-            assetAtMs = Date.parse(a.updated_at || '') || 0;
         }
     }
     return {
         version, apkUrl, htmlUrl, fingerprint,
         releaseUrl: json.html_url || UPDATE_RELEASES_URL,
-        releaseAtMs: Math.max(Date.parse(json.published_at || '') || 0, assetAtMs),
         changelog: updateChangelogExcerpt(json.body)
     };
 }
@@ -9515,13 +9513,6 @@ function updateQuietHours(date) {
     } catch (e) { return false; }
 }
 
-// Staged rollout: automatic updates wait ~1 hour after a release
-// (or same-version re-upload) lands; manual buttons bypass.
-const UPDATE_STAGED_ROLLOUT_MS = 60 * 60 * 1000;
-function updateStagedReady(releaseAtMs, now) {
-    return !releaseAtMs || now - releaseAtMs >= UPDATE_STAGED_ROLLOUT_MS;
-}
-
 // Short plain-text excerpt of a release body for the after-update note.
 function updateChangelogExcerpt(body, maxChars) {
     let out = String(body || '');
@@ -9537,11 +9528,14 @@ function updateChangelogExcerpt(body, maxChars) {
 let updateChangelogNote = null; // dismissible after-update note
 
 // Why an automatic download should wait, or null to go ahead.
-// Manual downloads ignore this entirely.
-function updateAutoDeferredReason(env) {
+// Fullscreen and quiet hours are NOT here: downloading and
+// verifying are silent and steal no focus, so they proceed even
+// during a fullscreen game or Shawn's shift. Only the apply step
+// (reload / save prompt — the focus-stealing part) waits for a
+// safe moment; see updateApplyDeferredReason. Manual downloads
+// ignore all of this entirely.
+function updateDownloadDeferredReason(env) {
     if (env.hidden) return 'waiting until Toolbox is visible again';
-    if (env.fullscreen) return 'waiting until you leave fullscreen to update';
-    if (env.quiet) return 'waiting until after your shift (9:00 PM ET) to update';
     if (env.saveData) return 'waiting for Data Saver to turn off';
     if (env.effectiveType === 'slow-2g' || env.effectiveType === '2g') {
         return 'waiting for a faster connection';
@@ -9551,6 +9545,22 @@ function updateAutoDeferredReason(env) {
     }
     return null;
 }
+
+// Why applying a verified build should wait, or null to go ahead.
+function updateApplyDeferredReason(env) {
+    if (env.hidden) return 'waiting until Toolbox is visible again';
+    if (env.fullscreen) return 'waiting until you leave fullscreen to update';
+    if (env.quiet) return 'waiting until after your shift (9:00 PM ET) to update';
+    return null;
+}
+
+function updateAutoDeferredReason(env) {
+    return updateDownloadDeferredReason(env) || updateApplyDeferredReason(env);
+}
+
+// A verified build downloaded during fullscreen/quiet hours, held
+// in memory until the apply step gets a safe moment.
+let updateHeldVerified = null;
 
 // Only the hosted Pages copy can reload into the new version in
 // place; anywhere else the verified file is saved for the user.
@@ -9574,7 +9584,6 @@ function updateLatestKnown() {
                 htmlUrl: localStorage.getItem(UPDATE_LS_HTML) || null,
                 fingerprint: localStorage.getItem(UPDATE_LS_FINGERPRINT) || null,
                 releaseUrl: UPDATE_RELEASES_URL,
-                releaseAtMs: parseInt(localStorage.getItem('toolbox_update_release_at'), 10) || 0,
                 changelog: localStorage.getItem(UPDATE_LS_CHANGELOG) || ''
             };
         }
@@ -9607,7 +9616,7 @@ async function updateRunCheck(manual) {
             localStorage.setItem(UPDATE_LS_LATEST, info.version);
             localStorage.setItem(UPDATE_LS_HTML, info.htmlUrl || '');
             localStorage.setItem(UPDATE_LS_FINGERPRINT, info.fingerprint || '');
-            localStorage.setItem('toolbox_update_release_at', String(info.releaseAtMs || 0));
+            localStorage.removeItem('toolbox_update_release_at'); // staged-rollout leftover
             if (info.fingerprint) {
                 localStorage.setItem(UPDATE_LS_CHANGELOG, info.changelog || '');
                 localStorage.setItem(UPDATE_LS_CHANGELOG_FOR_FP, info.fingerprint);
@@ -9854,6 +9863,7 @@ async function updateMaybeAutoApply() {
     } catch (e) { /* storage unavailable */ }
     if (!updateAutoWanted(toolboxVersion(), info, dismissed, installedFp,
                           dismissedPatch, attemptFp, attemptAt, Date.now())) {
+        updateHeldVerified = null;
         if (updateAutoStatus) { updateAutoStatus = null; updateRender(); }
         return false;
     }
@@ -9863,15 +9873,11 @@ async function updateMaybeAutoApply() {
             battery = await navigator.getBattery();
         }
     } catch (e) { /* battery unknown: never defers */ }
-    if (!updateStagedReady(info.releaseAtMs, Date.now())) {
-        updateAutoStatus = 'Toolbox v' + info.version + ' is out — ' +
-            'automatic update is staged for about an hour after ' +
-            'release (manual update works now)';
-        updateRender();
-        return true;
-    }
+    // No staged rollout (Shawn, 2026-12-24): download and verify
+    // as soon as a build is detected, even in fullscreen or during
+    // his shift — silent, no focus steal. Only applying waits.
     const conn = (typeof navigator !== 'undefined' && navigator.connection) || {};
-    const reason = updateAutoDeferredReason({
+    const env = {
         hidden: !!document.hidden,
         fullscreen: !!document.fullscreenElement,
         quiet: updateQuietHours(new Date()),
@@ -9879,15 +9885,19 @@ async function updateMaybeAutoApply() {
         effectiveType: conn.effectiveType || '',
         batteryLevel: battery ? battery.level : null,
         charging: battery ? !!battery.charging : false
-    });
-    if (reason) {
-        updateAutoStatus = 'Toolbox v' + info.version + ' ready — ' + reason;
+    };
+    const downloadReason = updateDownloadDeferredReason(env);
+    if (downloadReason) {
+        updateAutoStatus = 'Toolbox v' + info.version + ' ready — ' + downloadReason;
         updateRender();
         return true;
     }
     updateAutoApplying = true;
     try {
-        const verified = await updateFetchVerified(info);
+        const verified = (updateHeldVerified &&
+                updateHeldVerified.fingerprint === info.fingerprint)
+            ? updateHeldVerified.verified
+            : await updateFetchVerified(info);
         if (!verified) {
             // Rollback by construction: nothing was applied or saved.
             if (typeof diagLog === 'function') {
@@ -9901,6 +9911,22 @@ async function updateMaybeAutoApply() {
             updateRender();
             return false;
         }
+        const applyReason = updateApplyDeferredReason({
+            hidden: !!document.hidden,
+            fullscreen: !!document.fullscreenElement,
+            quiet: updateQuietHours(new Date())
+        });
+        if (applyReason) {
+            // Downloaded and verified during fullscreen/quiet
+            // hours; hold it and apply at the next safe moment
+            // (fullscreenchange / visibility / periodic re-test).
+            updateHeldVerified = { fingerprint: info.fingerprint, verified: verified };
+            updateAutoStatus = 'Toolbox v' + info.version +
+                ' downloaded and verified — ' + applyReason;
+            updateRender();
+            return true;
+        }
+        updateHeldVerified = null;
         // Record the attempt before applying/saving: no loop and no
         // repeat save of this exact build for a day.
         try {
@@ -10073,8 +10099,7 @@ function updateScheduleNext() {
     let delay = updateCheckDelayMs(updateFailures, Math.random());
     // A build waiting on conditions re-tests them in 30 minutes
     // instead of waiting out the whole cadence.
-    if (updateAutoStatus && (updateAutoStatus.indexOf('waiting') >= 0 ||
-        updateAutoStatus.indexOf('staged') >= 0)) {
+    if (updateAutoStatus && updateAutoStatus.indexOf('waiting') >= 0) {
         delay = Math.min(delay, 30 * 60 * 1000);
     }
     updateNextDueAt = Date.now() + delay;
@@ -10145,6 +10170,11 @@ function updateInit() {
         } catch (e) { /* ignore */ }
         updateRender();
         if (document.addEventListener) {
+            document.addEventListener('fullscreenchange', () => {
+                // Leaving fullscreen is the safe moment for a build
+                // that downloaded silently during the game.
+                if (!document.fullscreenElement) updateMaybeAutoApply();
+            });
             document.addEventListener('visibilitychange', () => {
                 if (document.hidden) return;
                 if (updateNextDueAt && Date.now() >= updateNextDueAt) {
