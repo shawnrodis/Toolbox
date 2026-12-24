@@ -9513,7 +9513,7 @@ let updateChangelogNote = null; // dismissible after-update note
 // and steal no focus, so they proceed even during a fullscreen
 // game. Only the apply step (reload / save prompt — the
 // focus-stealing part) waits out fullscreen; see
-// updateApplyDeferredReason. No schedule wait anywhere.
+// updateApplyDeferredReason. No deferral anywhere.
 // Manual downloads ignore all of this entirely.
 function updateDownloadDeferredReason(env) {
     if (env.hidden) return 'waiting until Toolbox is visible again';
@@ -9853,7 +9853,7 @@ async function updateMaybeAutoApply() {
             battery = await navigator.getBattery();
         }
     } catch (e) { /* battery unknown: never defers */ }
-    // No staged rollout and no schedule wait: download and
+    // No staged rollout and no deferral: download and
     // verify as soon as a build is detected, even in
     // fullscreen — silent, no focus steal. Only applying
     // waits out fullscreen.
