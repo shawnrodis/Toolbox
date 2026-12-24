@@ -42,7 +42,7 @@ Most tools can share results or export them as JPG or PDF.
 
 **Patched (2026-12-24):** v1.3.22 re-uploaded again with the work-schedule deferral removed in both editions — a detected update now downloads, verifies, and presents/reloads right away at any hour. The only remaining prompt/reload deferral is fullscreen (the silent download still proceeds during a game). Note: a build installed before this patch still applies its old schedule wait to this one update — use Settings > App updates to install it immediately, after which no schedule applies.
 
-**Patched (2026-12-24):** v1.3.22 re-uploaded with the staged-rollout wait removed in both editions — updates now download and verify as soon as they are detected. The quiet deferrals stay: the install prompt / reload still waits out fullscreen and my Tue–Sat 12:30–9:00 PM ET shift, while the silent download proceeds in the background. Manual update buttons unchanged.
+**Patched (2026-12-24):** v1.3.22 re-uploaded with the staged-rollout wait removed in both editions — updates now download and verify as soon as they are detected. The fullscreen deferral stays: the install prompt / reload still waits out fullscreen, while the silent download proceeds in the background. Manual update buttons unchanged.
 
 **Patched (2026-12-24):** v1.3.22 re-uploaded again after an auto-install audit. Android now fails closed like the web edition: a release asset with no SHA-256 digest is never installed. A failed automatic download retries in about 30 minutes instead of waiting for the next periodic check, and leaving fullscreen presents a waiting verified build right away.
 
