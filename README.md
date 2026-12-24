@@ -40,7 +40,7 @@ Most tools can share results or export them as JPG or PDF.
 
 ## Updates
 
-**Patched (2026-12-24):** v1.3.22 re-uploaded again with the work-schedule deferral removed in both editions — a detected update now downloads, verifies, and presents/reloads right away at any hour. The only remaining prompt/reload deferral is fullscreen (the silent download still proceeds during a game). Note: a build installed before this patch still applies its old schedule wait to this one update — use Settings > App updates to install it immediately, after which no schedule applies.
+**Patched (2026-12-24):** v1.3.22 re-uploaded again with the restart deferral removed in both editions — a detected update now downloads, verifies, and presents/reloads right away. The only remaining prompt/reload deferral is fullscreen (the silent download still proceeds during a game). Note: a build installed before this patch still applies its old deferral to this one update — use Settings > App updates to install it immediately, after which no deferral applies.
 
 **Patched (2026-12-24):** v1.3.22 re-uploaded with the staged-rollout wait removed in both editions — updates now download and verify as soon as they are detected. The fullscreen deferral stays: the install prompt / reload still waits out fullscreen, while the silent download proceeds in the background. Manual update buttons unchanged.
 

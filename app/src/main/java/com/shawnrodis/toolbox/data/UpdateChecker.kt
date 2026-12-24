@@ -761,7 +761,7 @@ class UpdateManager private constructor(
             }
             return false
         }
-        // No staged rollout and no schedule wait: a wanted build
+        // No staged rollout and no deferral: a wanted build
         // downloads and verifies as soon as it is detected, even
         // during fullscreen — that work is silent and steals no
         // focus. Only the system install prompt (the
@@ -872,8 +872,7 @@ class UpdateManager private constructor(
             return false
         }
         // The only prompt deferral: never interrupt a
-        // fullscreen app with the install prompt. No schedule
-        // wait — at any hour the verified build presents as
+        // fullscreen app with the install prompt. Right away the verified build presents as
         // soon as fullscreen ends.
         if (fullscreenProvider()) {
             _state.update {

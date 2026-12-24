@@ -434,7 +434,7 @@ console.log('U8: automatic scheduling / decision (v1.3.22)');
         reason({}) === null &&
         reason({ batteryLevel: 0.1, charging: true }) === null &&
         reason({ batteryLevel: null }) === null);
-    check('fullscreen defers only applying, never downloading; no schedule wait',
+    check('fullscreen defers only applying, never downloading; no deferral',
         d.api.updateDownloadDeferredReason({ fullscreen: true }) === null &&
         !!d.api.updateApplyDeferredReason({ fullscreen: true }) &&
         d.api.updateApplyDeferredReason({}) === null &&
