@@ -51,6 +51,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.shawnrodis.toolbox.data.AppSettings
 import com.shawnrodis.toolbox.data.AppStore
+import com.shawnrodis.toolbox.data.Diagnostics
 import com.shawnrodis.toolbox.ui.ToolCardHeader
 import com.shawnrodis.toolbox.ui.copyToClipboard
 import com.shawnrodis.toolbox.ui.scrollContentBottomPadding
@@ -415,6 +416,7 @@ sealed interface SkyFlightSearchResult {
 }
 
 private fun skyGetFlights(apiKey: String, query: String): JSONObject {
+    val startedAt = System.currentTimeMillis()
     val url = URL(
         "https://api.aviationstack.com/v1/flights?access_key=" +
             URLEncoder.encode(apiKey, "UTF-8") + "&" + query
@@ -426,6 +428,11 @@ private fun skyGetFlights(apiKey: String, query: String): JSONObject {
         try {
             // Source order: HTTP status is checked before the body is parsed.
             if (conn.responseCode !in 200..299) {
+                Diagnostics.log(
+                    "error",
+                    "flight fetch failed: HTTP ${conn.responseCode} after " +
+                        "${System.currentTimeMillis() - startedAt}ms"
+                )
                 throw Exception("Aviationstack HTTP Error: ${conn.responseCode}")
             }
             conn.inputStream.bufferedReader().readText()
@@ -433,9 +440,18 @@ private fun skyGetFlights(apiKey: String, query: String): JSONObject {
             conn.disconnect()
         }
     } catch (e: IOException) {
+        Diagnostics.log(
+            "error",
+            "flight fetch failed after ${System.currentTimeMillis() - startedAt}ms: " +
+                (e.message ?: e.javaClass.simpleName)
+        )
         // Source surfaces a bare fetch failure as a toast; native wording.
         throw Exception("Failed to fetch flight data. Check your connection and try again.")
     }
+    Diagnostics.log(
+        "info",
+        "flight fetch ok in ${System.currentTimeMillis() - startedAt}ms"
+    )
     val json = try {
         JSONObject(text)
     } catch (e: Exception) {

@@ -7,6 +7,9 @@
          api.aviationstack.com — both exactly like the source HTML app.
          No other permission is needed by any tool so far. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Diagnostics startup/lifecycle lines record coarse network
+         state (wifi/cellular/offline); no addresses. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- v1.1.0: haptic feedback (a single light 10ms tick mirroring the
          web editions' navigator.vibrate(10) at the beep trigger points),
          gated by the toolbox_haptics Settings toggle (default on). -->

@@ -105,12 +105,27 @@ class MainActivity : ComponentActivity() {
     // from a dismissed prompt backs that build off (UpdateChecker).
     override fun onResume() {
         super.onResume()
+        Diagnostics.log(
+            "info",
+            "lifecycle: foreground, network=${Diagnostics.networkSummary(this)}"
+        )
         UpdateManager.peek()?.onForeground()
     }
 
     override fun onPause() {
+        Diagnostics.log("info", "lifecycle: background")
         UpdateManager.peek()?.onBackground()
         super.onPause()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        Diagnostics.log("info", "lifecycle: trim memory level=$level")
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        Diagnostics.log("error", "lifecycle: low memory")
     }
 
     // v1.3.22 patch: coalesced DataStore writes (typing/slider
@@ -302,6 +317,9 @@ fun ToolboxApp(store: AppStore, settings: AppSettings) {
     val navController = rememberNavController()
     val backEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backEntry?.destination?.route
+    LaunchedEffect(currentRoute) {
+        if (currentRoute != null) Diagnostics.log("info", "nav: $currentRoute")
+    }
     var quickSwitcherOpen by remember { mutableStateOf(false) }
     // v1.3.9: the shell's export-trio holder — tool headers publish
     // their trio bundle here, the bottom bar reads it. Desktop windows
@@ -437,6 +455,7 @@ fun ToolboxApp(store: AppStore, settings: AppSettings) {
  */
 @Composable
 fun ToolWindowContent(store: AppStore, route: String, onCloseWindow: () -> Unit) {
+    LaunchedEffect(route) { Diagnostics.log("info", "nav: desktop window $route") }
     CompositionLocalProvider(LocalInDesktopWindow provides true) {
         when (route) {
             Routes.SKYTRACK -> FlightTrackerContent(store, Modifier.fillMaxSize())

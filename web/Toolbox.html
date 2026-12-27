@@ -14,10 +14,14 @@
 // the toggle (toolbox_diagnostics) syncs like other settings, but the
 // log itself (toolbox_diagnostics_log) is device-local and NEVER
 // synced. Ring buffer capped at 256 KB, oldest entries drop off.
-// Records startup/version, update-check and sync results, and
-// uncaught errors. Never records API keys, tokens, passwords, or
-// user data contents; messages are sanitised as a backstop (URL
-// query strings stripped, token/key/password values redacted).
+// Records startup (version, display, network), lifecycle,
+// update-check and sync results, and uncaught errors. An uncaught
+// error also downloads a standalone crash report (Blob anchor;
+// browsers may block an automatic download, in which case the
+// persisted log below is the fallback). Only while logging is on.
+// Never records API keys, tokens, passwords, sync hostnames, file
+// names/paths, or user data contents; messages are sanitised as a
+// backstop (whole URLs and paths dropped, secrets redacted).
 const DIAG_KEY = 'toolbox_diagnostics';
 const DIAG_LOG_KEY = 'toolbox_diagnostics_log';
 const DIAG_CAP = 262144; // 256 KB of text
@@ -40,8 +44,15 @@ function diagVersion() {
 }
 function diagSanitize(msg) {
     let out = String(msg == null ? '' : msg);
-    out = out.replace(/https?:\/\/[^\s'")]+/g, m => m.split('?')[0].split('#')[0]);
+    // Whole URLs go, host included: a sync hostname is the user's
+    // own infrastructure and never belongs in a shared log.
+    out = out.replace(/https?:\/\/[^\s'")]+/g, '[url]');
+    out = out.replace(/content:\/\/[^\s'")]+/g, '[content-uri]');
+    out = out.replace(/(?<![\w.])\/(?:storage|data|sdcard|mnt|home|Users)\/[^\s'")]*/g, '[path]');
+    out = out.replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '[email]');
+    out = out.replace(/\b[\w.-]+\.(?:jpe?g|png|heic|heif|webp|gif|pdf|mp4|mov)\b/gi, '[file]');
     out = out.replace(/\b(token|api[-_ ]?key|password|secret|authorization|auth)\b\s*[:=]\s*\S+/gi, '$1=[redacted]');
+    out = out.replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]');
     out = out.replace(/\s+/g, ' ').trim();
     if (out.length > DIAG_LINE_MAX) out = out.slice(0, DIAG_LINE_MAX) + '…';
     return out;
@@ -158,20 +169,103 @@ function diagResetBuffer() {
     diagBuffer = [];
     try { localStorage.removeItem(DIAG_LOG_KEY); } catch (e) {}
 }
+// Crash report download: one file per distinct error, throttled
+// (same error within 60 s, at most 5 per page load) so an error
+// loop cannot spam Downloads. The persisted log is the fallback
+// when the browser blocks the automatic download.
+let diagCrashCount = 0;
+const diagCrashSeen = {};
+function diagCrashFileName(now, unique) {
+    const d = new Date(now);
+    const pad = (n, w) => String(n).padStart(w, '0');
+    return 'Toolbox-crash-' + d.getUTCFullYear() + pad(d.getUTCMonth() + 1, 2) +
+        pad(d.getUTCDate(), 2) + '-' + pad(d.getUTCHours(), 2) +
+        pad(d.getUTCMinutes(), 2) + pad(d.getUTCSeconds(), 2) + '-' +
+        pad(d.getUTCMilliseconds(), 3) + '-' + unique + '.log';
+}
+function diagCrashDownload(kind, detail, stack) {
+    try {
+        if (diagSuspended || !diagEnabled()) return;
+        const clean = diagSanitize(detail);
+        const sig = kind + ' ' + clean;
+        const now = Date.now();
+        if (diagCrashCount >= 5) return;
+        if (diagCrashSeen[sig] && now - diagCrashSeen[sig] < 60000) return;
+        diagCrashSeen[sig] = now;
+        diagCrashCount++;
+        const tail = diagLoad().slice(-200).join('\n');
+        const report = [
+            'Toolbox crash report',
+            'App: Toolbox (web)',
+            'Version: ' + diagVersion(),
+            'Time: ' + new Date(now).toISOString(),
+            'Online: ' + (typeof navigator !== 'undefined' ? String(!!navigator.onLine) : 'unknown'),
+            'Error: ' + kind + ': ' + clean,
+            '',
+            'Stack trace:',
+            diagSanitize(String(stack || '(none)')).slice(0, 4000),
+            '',
+            'Recent diagnostics log (oldest first):',
+            tail || '(empty)'
+        ].join('\n') + '\n';
+        const name = diagCrashFileName(now,
+            Math.floor(Math.random() * 0xffff).toString(16).padStart(4, '0'));
+        let started = false;
+        try {
+            const blob = new Blob([report], { type: 'text/plain' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = name;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 10000);
+            started = true;
+        } catch (e) { started = false; }
+        diagLog('error', started
+            ? 'crash report download started (browser may block it; ' +
+              'the diagnostics log is the fallback): ' + name
+            : 'crash report download failed; kept in diagnostics log: ' + name);
+    } catch (e) { /* logging must never break the app */ }
+}
 if (typeof window !== 'undefined' && window.addEventListener) {
     window.addEventListener('error', e => {
-        diagLog('error', (e && e.message ? e.message : 'uncaught error') +
-            (e && e.filename ? ' at ' + e.filename + ':' + (e.lineno || 0) : ''));
+        // Line/column only: the raw filename (a local path when the
+        // file is opened from disk) never goes in the log.
+        const where = e && e.lineno ? ' at line ' + e.lineno +
+            (e.colno ? ':' + e.colno : '') : '';
+        const msg = (e && e.message ? e.message : 'uncaught error') + where;
+        diagLog('error', msg);
+        diagCrashDownload('uncaught error', msg,
+            e && e.error && e.error.stack ? e.error.stack : '');
     });
     window.addEventListener('unhandledrejection', e => {
         const r = e ? e.reason : null;
-        diagLog('error', 'unhandled rejection: ' + ((r && r.message) || r || 'unknown'));
+        const msg = 'unhandled rejection: ' + ((r && r.message) || r || 'unknown');
+        diagLog('error', msg);
+        diagCrashDownload('unhandled rejection', msg,
+            r && r.stack ? r.stack : '');
     });
+    window.addEventListener('online', () => diagLog('info', 'network: online'));
+    window.addEventListener('offline', () => diagLog('info', 'network: offline'));
 }
 if (typeof document !== 'undefined' && document.addEventListener) {
     document.addEventListener('DOMContentLoaded', diagRender);
+    document.addEventListener('visibilitychange', () => {
+        diagLog('info', 'lifecycle: ' +
+            (document.hidden ? 'background' : 'foreground'));
+    });
 }
-diagLog('info', 'startup: Toolbox web v' + diagVersion());
+diagLog('info', 'startup: Toolbox web v' + diagVersion() +
+    (typeof window !== 'undefined' && window.screen
+        ? ', display ' + window.screen.width + 'x' + window.screen.height +
+          ' @' + (window.devicePixelRatio || 1) + 'x'
+        : '') +
+    (typeof navigator !== 'undefined'
+        ? ', network=' + (navigator.onLine ? 'online' : 'offline') +
+          ', language=' + (navigator.language || 'unknown')
+        : ''));
 /* ============ Toolbox Diagnostics : END ============ */
     </script>
     <!-- Tailwind CSS CDN -->
@@ -9726,7 +9820,7 @@ async function updateDownloadVerified(info) {
                 localStorage.setItem(UPDATE_LS_INSTALLED_FP, info.fingerprint);
                 localStorage.removeItem(UPDATE_LS_DISMISSED_PATCH);
             } catch (e) { /* storage unavailable */ }
-            if (typeof diagLog === 'function') diagLog('info', 'update download verified: ' + verified.name);
+            if (typeof diagLog === 'function') diagLog('info', 'update download verified');
             return true;
         }
         if (typeof diagLog === 'function') diagLog('warn', 'update download could not be verified; plain download started');
@@ -9950,7 +10044,7 @@ async function updateMaybeAutoApply() {
             verified.name + ' — open it to finish updating. A browser ' +
             'cannot replace the file you are running.';
         if (typeof diagLog === 'function') {
-            diagLog('info', 'auto-update saved verified ' + verified.name);
+            diagLog('info', 'auto-update saved verified build');
         }
         updateRender();
         return true;

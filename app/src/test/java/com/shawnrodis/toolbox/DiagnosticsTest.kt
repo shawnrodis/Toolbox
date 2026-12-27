@@ -3,7 +3,10 @@ package com.shawnrodis.toolbox
 import com.shawnrodis.toolbox.data.DIAGNOSTICS_KEY
 import com.shawnrodis.toolbox.data.RESET_KEYS_PRIMARY
 import com.shawnrodis.toolbox.data.SYNC_KEYS
+import com.shawnrodis.toolbox.data.buildCrashReport
+import com.shawnrodis.toolbox.data.crashFileName
 import com.shawnrodis.toolbox.data.diagSanitize
+import com.shawnrodis.toolbox.data.diagTail
 import com.shawnrodis.toolbox.data.diagTrim
 import com.shawnrodis.toolbox.data.diagnosticsOn
 import org.junit.Assert.assertEquals
@@ -36,7 +39,9 @@ class DiagnosticsTest {
         assertFalse(s.contains("SECRET2"))
         assertFalse(s.contains("SECRET3"))
         assertFalse(s.contains("SECRET4"))
-        assertTrue(s.contains("https://api.example.com/x"))
+        // Whole URL dropped, host included (sync hostname privacy).
+        assertFalse(s.contains("api.example.com"))
+        assertTrue(s.contains("[url]"))
     }
 
     @Test
@@ -55,6 +60,60 @@ class DiagnosticsTest {
         assertFalse(trimmed.contains(lines.first()))
         // Under the cap: untouched.
         assertEquals(lines, diagTrim(lines, cap = 1_000_000))
+    }
+
+    @Test
+    fun sanitize_dropsPathsEmailsAndBearer() {
+        val s = diagSanitize(
+            "open /storage/emulated/0/DCIM/IMG_0001.jpg for user@example.com " +
+                "Bearer abc123 content://media/external/images/42"
+        )
+        assertFalse(s.contains("IMG_0001"))
+        assertFalse(s.contains("user@example.com"))
+        assertFalse(s.contains("abc123"))
+        assertFalse(s.contains("content://"))
+    }
+
+    @Test
+    fun crashFileName_uniqueAndTimestamped() {
+        val a = crashFileName("Toolbox", 1_700_000_000_123L, "00ff")
+        val b = crashFileName("Toolbox", 1_700_000_000_123L, "0a10")
+        assertTrue(a.startsWith("Toolbox-crash-"))
+        assertTrue(a.endsWith("-00ff.log"))
+        assertTrue(a.contains("-123-"))
+        assertFalse(a == b)
+    }
+
+    @Test
+    fun crashReport_hasHeaderCauseStackAndSanitizedTail() {
+        val error = IllegalStateException(
+            "boom https://sync.example.com/x?token=<redacted>",
+            java.io.IOException("disk /storage/emulated/0/secret.jpg")
+        )
+        val report = buildCrashReport(
+            app = "Toolbox", version = "1.3.22", build = "401",
+            device = "Google Pixel", android = "15 (API 35)",
+            timestampIso = "2026-12-27T00:00:00.000Z",
+            threadName = "main", error = error,
+            recentLog = listOf("line one", "fetch https://sync.example.com failed")
+        )
+        assertTrue(report.contains("Toolbox crash report"))
+        assertTrue(report.contains("Version: 1.3.22 (build 401)"))
+        assertTrue(report.contains("Thread: main"))
+        assertTrue(report.contains("Caused by: java.io.IOException"))
+        assertTrue(report.contains("Stack trace:"))
+        assertTrue(report.contains("line one"))
+        assertFalse(report.contains("sync.example.com"))
+        assertFalse(report.contains("SECRET"))
+        assertFalse(report.contains("secret.jpg"))
+    }
+
+    @Test
+    fun tail_keepsWholeRecentLinesUnderCap() {
+        val lines = (0 until 100).map { "entry $it " + "x".repeat(50) }
+        val tail = diagTail(lines, maxChars = 500)
+        assertTrue(tail.sumOf { it.length + 1 } <= 500)
+        assertEquals(lines.last(), tail.last())
     }
 
     @Test

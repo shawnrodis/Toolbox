@@ -365,9 +365,18 @@ class AppStore(private val context: Context) {
         coalescer.drop(listOf(key))
         val k = stringPreferencesKey(key)
         var old: String? = null
-        ds.edit { p ->
-            old = p[k]
-            if (value == null) p.remove(k) else p[k] = value
+        try {
+            ds.edit { p ->
+                old = p[k]
+                if (value == null) p.remove(k) else p[k] = value
+            }
+        } catch (e: Exception) {
+            // Key name/value stay out of the log.
+            Diagnostics.log(
+                "error",
+                "store write failed: " + (e.message ?: e.javaClass.simpleName)
+            )
+            throw e
         }
         if (notify) notifyIfSyncedKeyChanged(key, old, value)
     }
@@ -480,6 +489,7 @@ class AppStore(private val context: Context) {
             p.remove(booleanPreferencesKey("toolbox_sound"))
             p.remove(stringPreferencesKey("toolbox_tally_sound"))
         }
+        Diagnostics.log("info", "store reset: cleared ${keys.size} key(s)")
         for (key in keys) notifyIfSyncedKeyChanged(key, olds[key], null)
     }
 
@@ -524,6 +534,9 @@ class AppStore(private val context: Context) {
                         olds
                     },
                     onFlushed = { batch, olds ->
+                        Diagnostics.log(
+                            "info", "store flush ok: ${batch.size} key(s)"
+                        )
                         for ((key, value) in batch) {
                             notifySyncedKeyChanged(sharedHook, key, olds[key], value)
                         }

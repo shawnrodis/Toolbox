@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.exifinterface.media.ExifInterface
 import com.shawnrodis.toolbox.data.AppStore
+import com.shawnrodis.toolbox.data.Diagnostics
 import com.shawnrodis.toolbox.ui.SlimSlider
 import com.shawnrodis.toolbox.ui.saveFileToDownloads
 import com.shawnrodis.toolbox.ui.toast
@@ -335,7 +336,17 @@ fun SquarePicContent(modifier: Modifier = Modifier) {
     ) { uri ->
         if (uri != null) {
             scope.launch {
+                val startedAt = System.currentTimeMillis()
                 val loaded = withContext(Dispatchers.IO) { loadOrientedBitmap(context, uri) }
+                Diagnostics.log(
+                    if (loaded != null) "info" else "error",
+                    if (loaded != null)
+                        "squarepic load ok: ${loaded.width}x${loaded.height} in " +
+                            "${System.currentTimeMillis() - startedAt}ms"
+                    else
+                        "squarepic load failed (undecodable) after " +
+                            "${System.currentTimeMillis() - startedAt}ms"
+                )
                 if (loaded != null) {
                     bitmap = loaded
                     fileName = displayName(context, uri)
@@ -645,6 +656,7 @@ fun SquarePicContent(modifier: Modifier = Modifier) {
                     onClick = {
                         val (ex, ey) = clampedPan()
                         exporting = true
+                        val startedAt = System.currentTimeMillis()
                         scope.launch {
                             try {
                                 val bytes = withContext(Dispatchers.IO) {
@@ -665,12 +677,25 @@ fun SquarePicContent(modifier: Modifier = Modifier) {
                                 val saved = withContext(Dispatchers.IO) {
                                     saveFileToDownloads(context, name, "image/png", bytes)
                                 }
+                                Diagnostics.log(
+                                    if (saved) "info" else "error",
+                                    "squarepic export ${if (saved) "ok" else "failed"}: " +
+                                        "${SQ_EXPORT}x$SQ_EXPORT png ${bytes.size} byte(s) " +
+                                        "mode=$mode in " +
+                                        "${System.currentTimeMillis() - startedAt}ms"
+                                )
                                 if (saved) {
                                     toast(context, "Exported $name")
                                 } else {
                                     toast(context, "Export failed.")
                                 }
                             } catch (e: Exception) {
+                                Diagnostics.log(
+                                    "error",
+                                    "squarepic export failed after " +
+                                        "${System.currentTimeMillis() - startedAt}ms: " +
+                                        (e.message ?: e.javaClass.simpleName)
+                                )
                                 toast(context, "Export failed.")
                             } finally {
                                 exporting = false

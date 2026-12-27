@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.shawnrodis.toolbox.data.AppStore
+import com.shawnrodis.toolbox.data.Diagnostics
 import com.shawnrodis.toolbox.data.WORLD_CURRENCIES
 import com.shawnrodis.toolbox.ui.NumField
 import com.shawnrodis.toolbox.ui.PickerField
@@ -101,6 +102,7 @@ fun CurrencyScreen(store: AppStore, onBack: () -> Unit) {
     }
 
     fun fetchRates(quiet: Boolean) {
+        val startedAt = System.currentTimeMillis()
         scope.launch {
             try {
                 val text = withContext(Dispatchers.IO) {
@@ -116,11 +118,22 @@ fun CurrencyScreen(store: AppStore, onBack: () -> Unit) {
                     r.keys().forEach { k -> m[k] = r.getDouble(k) }
                     rates = m
                     store.setStringState("toolbox_currency_rates", r.toString())
+                    Diagnostics.log(
+                        "info",
+                        "currency rates ok: ${m.size} rate(s) in " +
+                            "${System.currentTimeMillis() - startedAt}ms"
+                    )
                     status = "Live API Rates Connected"
                     convert(true)
                     if (!quiet) toast(context, "Exchange rates updated successfully!")
                 }
             } catch (e: Exception) {
+                Diagnostics.log(
+                    "error",
+                    "currency rates failed after " +
+                        "${System.currentTimeMillis() - startedAt}ms: " +
+                        (e.message ?: e.javaClass.simpleName)
+                )
                 status = "Using Offline Rates"
                 if (!quiet) toast(context, "Failed to fetch live rates. Using defaults.")
             }

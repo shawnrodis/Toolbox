@@ -1,6 +1,16 @@
 package com.shawnrodis.toolbox.data
 
+import android.Manifest
+import android.app.ActivityManager
+import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import android.provider.MediaStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -20,10 +30,19 @@ import java.util.TimeZone
  * the crash; Reset Everything deletes it. Ring buffer capped at
  * 256 KB, oldest entries drop off.
  *
- * Records startup/version, update-check and sync results, and
- * uncaught exceptions. Never records API keys, tokens, passwords, or
- * user data contents; messages are sanitised as a backstop (URL
- * query strings stripped, token/key/password values redacted).
+ * Records startup (version/build, device, Android, display,
+ * network), lifecycle, navigation, update-check, sync, storage,
+ * OCR/PDF and export outcomes with timings, and uncaught
+ * exceptions. A crash also writes a standalone report to the real
+ * Downloads folder (MediaStore on API 29+, legacy public Downloads
+ * on API 26-28 when the storage permission is granted, otherwise
+ * the app-specific external Downloads folder) — only while logging
+ * is on; off means no log lines and no crash file.
+ *
+ * Never records API keys, tokens, passwords, sync hostnames, file
+ * names/paths, or user data contents; messages are sanitised as a
+ * backstop (whole URLs and paths dropped, token/key/password
+ * values and email addresses redacted).
  */
 const val DIAGNOSTICS_KEY = "toolbox_diagnostics"
 const val DIAGNOSTICS_CAP = 262144 // 256 KB of text
@@ -35,18 +54,103 @@ fun diagnosticsOn(stored: String?): Boolean = stored != "off"
 /** Backstop sanitiser, mirroring the web edition's diagSanitize(). */
 fun diagSanitize(msg: String?): String {
     var out = msg ?: ""
-    out = Regex("""https?://[^\s'")]+""").replace(out) { m ->
-        m.value.substringBefore('?').substringBefore('#')
-    }
+    // Whole URLs go, host included: a sync server hostname is the
+    // user's own infrastructure and never belongs in a shared log.
+    out = Regex("""https?://[^\s'")]+""").replace(out, "[url]")
+    out = Regex("""content://[^\s'")]+""").replace(out, "[content-uri]")
+    // Absolute paths (photo/document locations) go too.
+    out = Regex("""(?<![\w.])/(?:storage|data|sdcard|mnt|home|Users)/[^\s'")]*""")
+        .replace(out, "[path]")
+    out = Regex("""[\w.+-]+@[\w-]+\.[\w.-]+""").replace(out, "[email]")
+    // Bare photo/document file names (incl. pre-patch log tails).
+    out = Regex(
+        """\b[\w.-]+\.(?:jpe?g|png|heic|heif|webp|gif|pdf|mp4|mov)\b""",
+        RegexOption.IGNORE_CASE
+    ).replace(out, "[file]")
     out = Regex(
         """\b(token|api[-_ ]?key|password|secret|authorization|auth)\b\s*[:=]\s*\S+""",
         RegexOption.IGNORE_CASE
     ).replace(out, "$1=[redacted]")
+    out = Regex("""\bBearer\s+\S+""", RegexOption.IGNORE_CASE)
+        .replace(out, "Bearer [redacted]")
     out = out.replace(Regex("""\s+"""), " ").trim()
     if (out.length > DIAGNOSTICS_LINE_MAX) {
         out = out.substring(0, DIAGNOSTICS_LINE_MAX) + "…"
     }
     return out
+}
+
+/** Crash report file name: unique per crash, never overwrites. */
+fun crashFileName(app: String, millis: Long, unique: String): String {
+    val stamp = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US)
+        .apply { timeZone = TimeZone.getTimeZone("UTC") }
+        .format(Date(millis))
+    return "$app-crash-$stamp-$unique.log"
+}
+
+/** Last [maxChars] of [lines], whole lines only. */
+fun diagTail(lines: List<String>, maxChars: Int = 32768): List<String> {
+    var size = 0
+    var from = lines.size
+    while (from > 0 && size + lines[from - 1].length + 1 <= maxChars) {
+        size += lines[from - 1].length + 1
+        from--
+    }
+    return lines.subList(from, lines.size)
+}
+
+/**
+ * Standalone crash report for the Downloads folder. Exception
+ * messages pass the same sanitiser as log lines; stack frames keep
+ * class/method/line (source file names only, never user paths).
+ */
+fun buildCrashReport(
+    app: String,
+    version: String,
+    build: String,
+    device: String,
+    android: String,
+    timestampIso: String,
+    threadName: String,
+    error: Throwable,
+    recentLog: List<String>
+): String {
+    val sb = StringBuilder()
+    sb.append(app).append(" crash report\n")
+    sb.append("App: ").append(app).append('\n')
+    sb.append("Version: ").append(version).append(" (build ").append(build).append(")\n")
+    sb.append("Device: ").append(device).append('\n')
+    sb.append("Android: ").append(android).append('\n')
+    sb.append("Time: ").append(timestampIso).append('\n')
+    sb.append("Thread: ").append(threadName).append('\n')
+    sb.append("Exception: ").append(error.javaClass.name)
+        .append(": ").append(diagSanitize(error.message)).append('\n')
+    var cause = error.cause
+    var depth = 0
+    while (cause != null && depth < 8) {
+        sb.append("Caused by: ").append(cause.javaClass.name)
+            .append(": ").append(diagSanitize(cause.message)).append('\n')
+        cause = cause.cause
+        depth++
+    }
+    sb.append("\nStack trace:\n")
+    var current: Throwable? = error
+    depth = 0
+    while (current != null && depth < 8) {
+        if (depth > 0) sb.append("Caused by: ").append(current.javaClass.name).append('\n')
+        for (frame in current.stackTrace.take(60)) {
+            sb.append("    at ").append(frame.className).append('.')
+                .append(frame.methodName)
+            if (frame.lineNumber >= 0) sb.append(':').append(frame.lineNumber)
+            sb.append('\n')
+        }
+        current = current.cause
+        depth++
+    }
+    sb.append("\nRecent diagnostics log (oldest first):\n")
+    if (recentLog.isEmpty()) sb.append("(empty)\n")
+    else recentLog.forEach { sb.append(diagSanitize(it)).append('\n') }
+    return sb.toString()
 }
 
 /** Drops oldest lines until the joined text fits [cap] characters. */
@@ -62,14 +166,77 @@ fun diagTrim(lines: List<String>, cap: Int = DIAGNOSTICS_CAP): List<String> {
 
 object Diagnostics {
     private val lock = Any()
+    private var appContext: Context? = null
     private var logFile: File? = null
     private var buffer: MutableList<String> = mutableListOf()
     private var version: String = ""
+    private var build: String = ""
     @Volatile private var enabled: Boolean = true
     @Volatile private var suspended: Boolean = false
     @Volatile private var initialized: Boolean = false
     private var lastSig: String = ""
     private var lastAt: Long = 0L
+    // Per-signature throttle: alternating repeats (A B A B) are
+    // capped too, not just back-to-back ones. Bounded; oldest drop.
+    private val recentSigs = LinkedHashMap<String, Long>()
+
+    /**
+     * Plain-file mirror of the toggle. The real toggle lives in
+     * DataStore (async), but a crash can happen before init() reads
+     * it — the mirror lets installCrashHandler honour "off" (no log,
+     * no crash file) from the first moment. Not a storage key: it
+     * never syncs and Reset deletes it.
+     */
+    private fun mirrorFile(context: Context) =
+        File(context.applicationContext.filesDir, "diagnostics.enabled")
+
+    private fun writeMirror(value: Boolean) {
+        try {
+            appContext?.let { mirrorFile(it).writeText(if (value) "on" else "off") }
+        } catch (e: Exception) { /* best effort */ }
+    }
+
+    private fun packageVersion(context: Context): Pair<String, String> = try {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode
+            else @Suppress("DEPRECATION") info.versionCode.toLong()
+        (info.versionName ?: "") to code.toString()
+    } catch (e: Exception) {
+        "" to ""
+    }
+
+    /** Coarse network state for the startup line; never an address. */
+    fun networkSummary(context: Context): String = try {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as? ConnectivityManager
+        val network = cm?.activeNetwork
+        val caps = network?.let { cm.getNetworkCapabilities(it) }
+        when {
+            cm == null || network == null || caps == null -> "offline"
+            else -> {
+                val transport = when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+                    else -> "other"
+                }
+                val validated =
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                "$transport${if (validated) "" else " (unvalidated)"}" +
+                    if (cm.isActiveNetworkMetered) " metered" else ""
+            }
+        }
+    } catch (e: Exception) {
+        "unknown"
+    }
+
+    private fun deviceSummary(): String =
+        "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+
+    private fun androidSummary(): String =
+        "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+
 
     /** Bumped on every change so the Settings card can re-render. */
     private val _revision = MutableStateFlow(0)
@@ -82,9 +249,20 @@ object Diagnostics {
      */
     fun installCrashHandler(context: Context) {
         synchronized(lock) {
+            appContext = context.applicationContext
             if (logFile == null) {
                 logFile = File(context.applicationContext.filesDir, "diagnostics.log")
             }
+            // Honour last session's toggle before DataStore loads.
+            enabled = try {
+                mirrorFile(context).takeIf { it.exists() }
+                    ?.readText()?.trim() != "off"
+            } catch (e: Exception) {
+                true
+            }
+            val (v, b) = packageVersion(context)
+            if (version.isEmpty()) version = v
+            if (build.isEmpty()) build = b
         }
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
@@ -97,15 +275,134 @@ object Diagnostics {
                     .writeText(System.currentTimeMillis().toString())
             } catch (e: Exception) { /* never mask the crash */ }
             try {
-                val frames = error.stackTrace.take(5)
-                    .joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
-                log(
-                    "error",
-                    "uncaught ${error.javaClass.simpleName}: ${error.message ?: ""} at $frames"
-                )
+                if (enabled && !suspended) {
+                    val frames = error.stackTrace.take(5)
+                        .joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
+                    val cause = error.cause?.let {
+                        " caused by ${it.javaClass.simpleName}: ${it.message ?: ""}"
+                    } ?: ""
+                    log(
+                        "error",
+                        "uncaught ${error.javaClass.simpleName}: ${error.message ?: ""}$cause at $frames"
+                    )
+                    // Standalone report in the real Downloads folder
+                    // so it survives even if the app won't reopen.
+                    val now = System.currentTimeMillis()
+                    val unique = "%04x".format(
+                        (System.nanoTime() xor android.os.Process.myPid().toLong()) and 0xffff
+                    )
+                    val name = crashFileName("Toolbox", now, unique)
+                    val tail = synchronized(lock) {
+                        val lines = if (buffer.isNotEmpty()) buffer.toList()
+                        else try {
+                            logFile?.takeIf { it.exists() }?.readLines()
+                                ?.filter { it.isNotEmpty() } ?: emptyList()
+                        } catch (e: Exception) {
+                            emptyList()
+                        }
+                        diagTail(lines)
+                    }
+                    val report = buildCrashReport(
+                        app = "Toolbox",
+                        version = version.ifEmpty { "unknown" },
+                        build = build.ifEmpty { "unknown" },
+                        device = deviceSummary(),
+                        android = androidSummary(),
+                        timestampIso = SimpleDateFormat(
+                            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US
+                        ).apply { timeZone = TimeZone.getTimeZone("UTC") }
+                            .format(Date(now)),
+                        threadName = thread.name,
+                        error = error,
+                        recentLog = tail
+                    )
+                    val outcome = writeCrashFile(context.applicationContext, name, report)
+                    log("error", "crash report $outcome: $name")
+                }
             } catch (e: Exception) { /* never mask the crash */ }
             previous?.uncaughtException(thread, error)
         }
+    }
+
+    /**
+     * Writes the crash report to Downloads. API 29+: MediaStore
+     * Downloads (no permission), IS_PENDING cleared after the write.
+     * API 26-28: public Downloads when WRITE_EXTERNAL_STORAGE is
+     * granted, else the app-specific external Downloads folder.
+     * Any failure falls back the same way. Never overwrites: the
+     * name carries milliseconds + a unique suffix, and legacy file
+     * creation retries with a counter. Returns a short outcome
+     * phrase for the log line.
+     */
+    private fun writeCrashFile(context: Context, name: String, text: String): String {
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        if (Build.VERSION.SDK_INT >= 29) {
+            var uri: android.net.Uri? = null
+            try {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                uri = context.contentResolver.insert(
+                    MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                    values
+                )
+                if (uri != null) {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: throw IllegalStateException("no output stream")
+                    val done = ContentValues().apply {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }
+                    context.contentResolver.update(uri, done, null, null)
+                    return "written to Downloads"
+                }
+            } catch (e: Exception) {
+                try { uri?.let { context.contentResolver.delete(it, null, null) } }
+                catch (e2: Exception) { /* best effort */ }
+            }
+        } else if (context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                @Suppress("DEPRECATION")
+                val dir = Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS
+                )
+                if (writeUniqueFile(dir, name, bytes)) return "written to Downloads"
+            } catch (e: Exception) { /* fall through to app folder */ }
+        }
+        return try {
+            val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: File(context.filesDir, "Downloads")
+            if (writeUniqueFile(dir, name, bytes)) {
+                "written to app Downloads folder (fallback)"
+            } else {
+                "could not be written"
+            }
+        } catch (e: Exception) {
+            "could not be written"
+        }
+    }
+
+    /** Creates [name] in [dir] without overwriting; counter suffix on clash. */
+    private fun writeUniqueFile(dir: File, name: String, bytes: ByteArray): Boolean {
+        if (!dir.exists()) dir.mkdirs()
+        val stem = name.removeSuffix(".log")
+        for (attempt in 0 until 100) {
+            val candidate = if (attempt == 0) name else "$stem-$attempt.log"
+            val file = File(dir, candidate)
+            try {
+                if (file.createNewFile()) {
+                    file.writeBytes(bytes)
+                    return true
+                }
+            } catch (e: Exception) {
+                return false
+            }
+        }
+        return false
     }
 
     /** True (once) if the previous process died on an uncaught crash. */
@@ -136,12 +433,33 @@ object Diagnostics {
             }
         }
         enabled = diagnosticsOn(store.stringState(DIAGNOSTICS_KEY, "").first().ifEmpty { null })
-        log("info", "startup: Toolbox Android v$appVersion")
+        synchronized(lock) { appContext = context.applicationContext }
+        writeMirror(enabled)
+        val dm = context.resources.displayMetrics
+        val config = context.resources.configuration
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val freeMb = try {
+            StatFs(context.filesDir.absolutePath).availableBytes / (1024 * 1024)
+        } catch (e: Exception) {
+            -1L
+        }
+        log(
+            "info",
+            "startup: Toolbox Android v$appVersion (build ${build.ifEmpty { "?" }}) " +
+                "on ${deviceSummary()}, Android ${androidSummary()}, " +
+                "display ${dm.widthPixels}x${dm.heightPixels} @${dm.densityDpi}dpi " +
+                "fontScale=${config.fontScale} smallestWidth=${config.smallestScreenWidthDp}dp, " +
+                "network=${networkSummary(context)}, " +
+                "memoryClass=${am?.memoryClass ?: -1}MB maxHeap=" +
+                "${Runtime.getRuntime().maxMemory() / (1024 * 1024)}MB, " +
+                "freeStorage=${freeMb}MB, logging ${if (enabled) "on" else "off"}"
+        )
     }
 
     /** Keeps the gate current with the Settings toggle / synced value. */
     fun setEnabled(value: Boolean) {
         enabled = value
+        writeMirror(value)
     }
 
     fun isEnabled(): Boolean = enabled
@@ -155,8 +473,15 @@ object Diagnostics {
                 val now = System.currentTimeMillis()
                 val sig = "$level $clean"
                 // Identical repeats within 30 s (e.g. auto-sync
-                // failing every second) are recorded once.
-                if (sig == lastSig && now - lastAt < 30_000) return
+                // failing every second) are recorded once, even
+                // when other lines interleave.
+                val seenAt = recentSigs[sig]
+                if (seenAt != null && now - seenAt < 30_000) return
+                recentSigs[sig] = now
+                if (recentSigs.size > 128) {
+                    val it = recentSigs.entries.iterator()
+                    while (recentSigs.size > 96 && it.hasNext()) { it.next(); it.remove() }
+                }
                 lastSig = sig
                 lastAt = now
                 val stamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
@@ -200,6 +525,7 @@ object Diagnostics {
         synchronized(lock) {
             buffer = mutableListOf()
             lastSig = ""
+            recentSigs.clear()
             try { logFile?.delete() } catch (e: Exception) { /* best effort */ }
             _revision.value++
         }
@@ -213,5 +539,8 @@ object Diagnostics {
     fun clearAndSuspend() {
         suspended = true
         clear()
+        // Next launch defaults back to on; drop the mirror too.
+        try { appContext?.let { mirrorFile(it).delete() } }
+        catch (e: Exception) { /* best effort */ }
     }
 }

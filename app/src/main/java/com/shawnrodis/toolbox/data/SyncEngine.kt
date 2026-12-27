@@ -191,6 +191,7 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
         val pending = seededPending()
         val payload = assemblePush(tok, pending, store.snapshot(SYNC_KEYS))
         if (payload.keys.isEmpty()) return@withContext OpResult(true, applied = 0)
+        val startedAt = System.currentTimeMillis()
         try {
             val conn = openConnection("POST", baseUrl, tok)
             conn.doOutput = true
@@ -210,11 +211,20 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
             }
             store.setStringState(SYNC_META_KEY, syncMetaToJson(meta))
             setStatus("Last synced ${timeNow()}")
-            Diagnostics.log("info", "sync push ok: ${payload.keys.size} change(s) uploaded")
+            Diagnostics.log(
+                "info",
+                "sync push ok: ${payload.keys.size} change(s) uploaded " +
+                    "(${payload.deleted.size} deletion(s)) in " +
+                    "${System.currentTimeMillis() - startedAt}ms"
+            )
             OpResult(true, applied = payload.keys.size)
         } catch (e: Exception) {
             setStatus("Sync failed: ${e.message}")
-            Diagnostics.log("error", "sync push failed: ${e.message ?: e.javaClass.simpleName}")
+            Diagnostics.log(
+                "error",
+                "sync push failed after ${System.currentTimeMillis() - startedAt}ms: " +
+                    (e.message ?: e.javaClass.simpleName)
+            )
             OpResult(false, error = e.message)
         }
     }
@@ -225,6 +235,7 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
         val baseUrl = url()
         if (!syncConfigured(baseUrl, tok)) return@withContext OpResult(false, error = "not-configured")
         val pending = seededPending()
+        val startedAt = System.currentTimeMillis()
         try {
             val conn = openConnection("GET", baseUrl, tok)
             if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
@@ -240,12 +251,21 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
             }
             store.setStringState(SYNC_META_KEY, syncMetaToJson(plan.newMeta))
             if (plan.applied > 0) {
-                Diagnostics.log("info", "sync pull ok: ${plan.applied} update(s) downloaded")
+                Diagnostics.log(
+                    "info",
+                    "sync pull ok: ${plan.applied} update(s) downloaded, " +
+                        "${pending.size} local change(s) held back, in " +
+                        "${System.currentTimeMillis() - startedAt}ms"
+                )
             }
             OpResult(true, applied = plan.applied)
         } catch (e: Exception) {
             setStatus("Sync failed: ${e.message}")
-            Diagnostics.log("error", "sync pull failed: ${e.message ?: e.javaClass.simpleName}")
+            Diagnostics.log(
+                "error",
+                "sync pull failed after ${System.currentTimeMillis() - startedAt}ms: " +
+                    (e.message ?: e.javaClass.simpleName)
+            )
             OpResult(false, error = e.message)
         }
     }
@@ -410,6 +430,7 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
         val pending = seededPending()
         val payload = assemblePush("", pending, store.snapshot(SYNC_KEYS))
         if (payload.keys.isEmpty()) return@withContext OpResult(true, applied = 0)
+        val startedAt = System.currentTimeMillis()
         try {
             val stamp = isoNow()
             val body = buildFirebasePushBody(payload.updates, payload.deleted, stamp)
@@ -425,7 +446,12 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
             }
             store.setStringState(SYNC_META_KEY, syncMetaToJson(meta))
             setStatus("Last synced ${timeNow()}")
-            Diagnostics.log("info", "sync push ok (Firebase): ${payload.keys.size} change(s) uploaded")
+            Diagnostics.log(
+                "info",
+                "sync push ok (Firebase): ${payload.keys.size} change(s) uploaded " +
+                    "(${payload.deleted.size} deletion(s)) in " +
+                    "${System.currentTimeMillis() - startedAt}ms"
+            )
             OpResult(true, applied = payload.keys.size)
         } catch (e: FbAuthExpiredException) {
             setStatus("Firebase session expired — sign in again in Settings.")
@@ -433,7 +459,12 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
             OpResult(false, error = "auth")
         } catch (e: Exception) {
             setStatus("Sync failed: ${e.message}")
-            Diagnostics.log("error", "sync push failed (Firebase): ${e.message ?: e.javaClass.simpleName}")
+            Diagnostics.log(
+                "error",
+                "sync push failed (Firebase) after " +
+                    "${System.currentTimeMillis() - startedAt}ms: " +
+                    (e.message ?: e.javaClass.simpleName)
+            )
             OpResult(false, error = e.message)
         }
     }
@@ -445,6 +476,7 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
             return@withContext OpResult(false, error = "not-configured")
         }
         val pending = seededPending()
+        val startedAt = System.currentTimeMillis()
         try {
             val text = fbDataRequest(cfg, "GET", null)
             val serverState =
@@ -457,7 +489,12 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
             }
             store.setStringState(SYNC_META_KEY, syncMetaToJson(plan.newMeta))
             if (plan.applied > 0) {
-                Diagnostics.log("info", "sync pull ok (Firebase): ${plan.applied} update(s) downloaded")
+                Diagnostics.log(
+                    "info",
+                    "sync pull ok (Firebase): ${plan.applied} update(s) downloaded, " +
+                        "${pending.size} local change(s) held back, in " +
+                        "${System.currentTimeMillis() - startedAt}ms"
+                )
             }
             OpResult(true, applied = plan.applied)
         } catch (e: FbAuthExpiredException) {
@@ -466,7 +503,12 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
             OpResult(false, error = "auth")
         } catch (e: Exception) {
             setStatus("Sync failed: ${e.message}")
-            Diagnostics.log("error", "sync pull failed (Firebase): ${e.message ?: e.javaClass.simpleName}")
+            Diagnostics.log(
+                "error",
+                "sync pull failed (Firebase) after " +
+                    "${System.currentTimeMillis() - startedAt}ms: " +
+                    (e.message ?: e.javaClass.simpleName)
+            )
             OpResult(false, error = e.message)
         }
     }
@@ -582,6 +624,7 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
 
     /** Sign out: clears the stored session (config is kept for next time). */
     suspend fun firebaseSignOut() {
+        Diagnostics.log("info", "sync: Firebase sign-out")
         store.removeStringStateRaw(FB_REFRESH_KEY)
         store.removeStringStateRaw(FB_UID_KEY)
         store.removeStringStateRaw(FB_EMAIL_KEY)

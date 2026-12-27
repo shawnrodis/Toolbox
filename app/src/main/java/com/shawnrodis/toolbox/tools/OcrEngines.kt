@@ -1,6 +1,7 @@
 package com.shawnrodis.toolbox.tools
 
 import android.content.Context
+import com.shawnrodis.toolbox.data.Diagnostics
 import android.graphics.Bitmap
 import android.util.Base64
 import org.json.JSONArray
@@ -57,16 +58,50 @@ data class OcrWord(
 
 /** Local engine: PaddleOCR on-device recognition, line level. */
 fun recognizeWordsLocal(context: Context, bitmap: Bitmap): List<OcrWord> {
-    return PaddleOcrRuntime.recognize(context, bitmap).map { line ->
-        OcrWord(line.text, line.box.x, line.box.y, line.box.x + line.box.width, line.box.y + line.box.height)
+    val startedAt = System.currentTimeMillis()
+    return try {
+        val words = PaddleOcrRuntime.recognize(context, bitmap).map { line ->
+            OcrWord(line.text, line.box.x, line.box.y, line.box.x + line.box.width, line.box.y + line.box.height)
+        }
+        Diagnostics.log(
+            "info",
+            "ocr local ok: ${bitmap.width}x${bitmap.height} -> ${words.size} line(s) " +
+                "in ${System.currentTimeMillis() - startedAt}ms"
+        )
+        words
+    } catch (e: Exception) {
+        Diagnostics.log(
+            "error",
+            "ocr local failed: ${bitmap.width}x${bitmap.height} after " +
+                "${System.currentTimeMillis() - startedAt}ms: " +
+                (e.message ?: e.javaClass.simpleName)
+        )
+        throw e
     }
 }
 
 /** Local engine plain text: lines grouped and joined with newlines, as the engine reports them. */
 fun recognizeTextLocal(context: Context, bitmap: Bitmap): String {
-    val results = PaddleOcrRuntime.recognize(context, bitmap)
-    return groupResultsByLine(results)
-        .joinToString("\n") { line -> line.joinToString(" ") { it.text } }
+    val startedAt = System.currentTimeMillis()
+    return try {
+        val results = PaddleOcrRuntime.recognize(context, bitmap)
+        val text = groupResultsByLine(results)
+            .joinToString("\n") { line -> line.joinToString(" ") { it.text } }
+        Diagnostics.log(
+            "info",
+            "ocr local text ok: ${bitmap.width}x${bitmap.height} -> " +
+                "${results.size} line(s), ${text.length} char(s) in " +
+                "${System.currentTimeMillis() - startedAt}ms"
+        )
+        text
+    } catch (e: Exception) {
+        Diagnostics.log(
+            "error",
+            "ocr local text failed after ${System.currentTimeMillis() - startedAt}ms: " +
+                (e.message ?: e.javaClass.simpleName)
+        )
+        throw e
+    }
 }
 
 /** blobToBase64(): PNG bytes -> base64 payload (the data after the comma). */
@@ -89,7 +124,10 @@ fun callAiVisionOcrWithFailover(base64Data: String, userKeys: List<String>): Str
         )
     }
     var lastError: String? = null
+    val startedAt = System.currentTimeMillis()
+    var attempt = 0
     for (key in keysToTry) {
+        attempt++
         try {
             val url = URL(
                 "https://generativelanguage.googleapis.com/v1beta/models/" +
@@ -119,9 +157,16 @@ fun callAiVisionOcrWithFailover(base64Data: String, userKeys: List<String>): Str
             if (conn.responseCode in 200..299) {
                 val res = JSONObject(conn.inputStream.bufferedReader().readText())
                 conn.disconnect()
-                return res.optJSONArray("candidates")?.optJSONObject(0)
+                val text = res.optJSONArray("candidates")?.optJSONObject(0)
                     ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)
                     ?.optString("text") ?: ""
+                Diagnostics.log(
+                    "info",
+                    "ocr cloud ok: attempt $attempt of ${keysToTry.size}, " +
+                        "${text.length} char(s) in " +
+                        "${System.currentTimeMillis() - startedAt}ms"
+                )
+                return text
             }
             val code = conn.responseCode
             val errText = try {
@@ -140,5 +185,10 @@ fun callAiVisionOcrWithFailover(base64Data: String, userKeys: List<String>): Str
             lastError = e.message
         }
     }
+    Diagnostics.log(
+        "error",
+        "ocr cloud failed: $attempt attempt(s) in " +
+            "${System.currentTimeMillis() - startedAt}ms: ${lastError ?: "unknown"}"
+    )
     throw Exception("AI OCR failed on all saved keys. Details: $lastError")
 }

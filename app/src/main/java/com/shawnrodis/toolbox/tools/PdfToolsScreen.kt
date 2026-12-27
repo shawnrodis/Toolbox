@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.shawnrodis.toolbox.data.AppSettings
 import com.shawnrodis.toolbox.data.AppStore
+import com.shawnrodis.toolbox.data.Diagnostics
 import com.shawnrodis.toolbox.ui.PickerField
 import com.shawnrodis.toolbox.ui.SlimSlider
 import com.shawnrodis.toolbox.ui.cacheSharedFile
@@ -231,7 +232,14 @@ fun PdfToolsContent(store: AppStore, modifier: Modifier = Modifier) {
     ) { uris ->
         if (uris.isNotEmpty()) {
             // addFiles(): append, re-render queue + preview.
-            queue = queue + uris.map { queryFile(context, it) }
+            val added = uris.map { queryFile(context, it) }
+            queue = queue + added
+            Diagnostics.log(
+                "info",
+                "pdf queue: +${added.size} file(s) " +
+                    "(${added.count { it.isPdf() }} pdf, " +
+                    "${added.count { it.isImage() }} image), ${queue.size} queued"
+            )
         }
     }
     fun browse() {
@@ -263,6 +271,12 @@ fun PdfToolsContent(store: AppStore, modifier: Modifier = Modifier) {
         status = "Processing..."
         resultName = null
         resultUri = null
+        val startedAt = System.currentTimeMillis()
+        Diagnostics.log(
+            "info",
+            "pdf task start: $activeTool, ${queue.size} file(s) queued" +
+                if (activeTool == "ocr") ", engine=$ocrEngine" else ""
+        )
         scope.launch {
             try {
                 when (activeTool) {
@@ -330,8 +344,19 @@ fun PdfToolsContent(store: AppStore, modifier: Modifier = Modifier) {
                     }
                 }
                 status = "Completed"
+                Diagnostics.log(
+                    "info",
+                    "pdf task ok: $activeTool in " +
+                        "${System.currentTimeMillis() - startedAt}ms"
+                )
             } catch (e: Exception) {
                 status = "Failed"
+                Diagnostics.log(
+                    "error",
+                    "pdf task failed: $activeTool after " +
+                        "${System.currentTimeMillis() - startedAt}ms: " +
+                        (e.message ?: e.javaClass.simpleName)
+                )
                 toast(context, "Error: ${e.message}")
             } finally {
                 running = false

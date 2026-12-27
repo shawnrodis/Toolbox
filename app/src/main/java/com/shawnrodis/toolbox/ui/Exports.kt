@@ -129,7 +129,8 @@ fun saveFileToDownloads(context: Context, name: String, mime: String, bytes: Byt
 private fun saveToMediaStore(
     context: Context, name: String, mime: String, bytes: ByteArray, images: Boolean
 ): Boolean {
-    return try {
+    val startedAt = System.currentTimeMillis()
+    val ok = try {
     if (Build.VERSION.SDK_INT >= 29) {
         val collection = if (images)
             MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -144,8 +145,9 @@ private fun saveToMediaStore(
             )
         }
         val uri: Uri = context.contentResolver.insert(collection, values)
-            ?: return false
-        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
+            ?: throw IllegalStateException("MediaStore refused the file")
+        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            ?: throw IllegalStateException("no output stream")
         true
     } else {
         val dir = Environment.getExternalStoragePublicDirectory(
@@ -156,8 +158,24 @@ private fun saveToMediaStore(
         true
     }
     } catch (e: Exception) {
+        com.shawnrodis.toolbox.data.Diagnostics.log(
+            "error",
+            "export save failed: $mime ${bytes.size} byte(s) to " +
+                "${if (images) "Pictures" else "Downloads"} after " +
+                "${System.currentTimeMillis() - startedAt}ms: " +
+                (e.message ?: e.javaClass.simpleName)
+        )
         false
     }
+    if (ok) {
+        com.shawnrodis.toolbox.data.Diagnostics.log(
+            "info",
+            "export save ok: $mime ${bytes.size} byte(s) to " +
+                "${if (images) "Pictures" else "Downloads"} in " +
+                "${System.currentTimeMillis() - startedAt}ms"
+        )
+    }
+    return ok
 }
 
 /** Writes bytes to the share cache and returns a FileProvider Uri. */
@@ -181,8 +199,13 @@ fun shareUri(context: Context, uri: Uri, mime: String, title: String, text: Stri
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, title))
+        com.shawnrodis.toolbox.data.Diagnostics.log("info", "export share opened: $mime")
         true
     } catch (e: Exception) {
+        com.shawnrodis.toolbox.data.Diagnostics.log(
+            "error",
+            "export share failed: $mime: " + (e.message ?: e.javaClass.simpleName)
+        )
         false
     }
 

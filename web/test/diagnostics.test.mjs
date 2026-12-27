@@ -67,10 +67,12 @@ function makeDevice(seed = {}) {
     check('startup line recorded with version', log.includes('startup: Toolbox web v1.3.21'));
     check('error handler registered', typeof d.handlers.error === 'function');
     check('unhandledrejection handler registered', typeof d.handlers.unhandledrejection === 'function');
-    d.handlers.error({ message: 'boom', filename: 'Toolbox.html', lineno: 42 });
+    d.handlers.error({ message: 'boom', filename: '/home/user/Toolbox.html', lineno: 42, colno: 7 });
     d.handlers.unhandledrejection({ reason: new Error('nope') });
     const log2 = d.localStorage.getItem('toolbox_diagnostics_log') || '';
-    check('window error recorded', log2.includes('[error] boom at Toolbox.html:42'));
+    check('window error recorded with line only', log2.includes('[error] boom at line 42:7'));
+    check('raw filename never logged', !log2.includes('/home/user'));
+    check('crash download outcome logged', log2.includes('crash report download'));
     check('unhandled rejection recorded', log2.includes('unhandled rejection: nope'));
 }
 
@@ -83,7 +85,8 @@ function makeDevice(seed = {}) {
     check('URL query stripped', !s.includes('SECRET1') && !s.includes('SECRET2'));
     check('token redacted', !s.includes('SECRET3'));
     check('password redacted', !s.includes('SECRET4'));
-    check('sanitised line still readable', s.includes('https://api.example.com/x'));
+    check('whole URL dropped, host included',
+        !s.includes('api.example.com') && s.includes('[url]'));
 }
 
 // De-dupe + cap.
