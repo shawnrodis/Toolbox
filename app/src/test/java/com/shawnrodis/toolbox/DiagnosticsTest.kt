@@ -8,7 +8,9 @@ import com.shawnrodis.toolbox.data.crashFileName
 import com.shawnrodis.toolbox.data.diagSanitize
 import com.shawnrodis.toolbox.data.diagTail
 import com.shawnrodis.toolbox.data.diagTrim
+import com.shawnrodis.toolbox.data.exitReasonName
 import com.shawnrodis.toolbox.data.githubIssueUrl
+import com.shawnrodis.toolbox.data.shortFingerprint
 import com.shawnrodis.toolbox.data.diagnosticsOn
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -133,6 +135,21 @@ class DiagnosticsTest {
         assertFalse(body.contains("SECRET9"))
         assertTrue(body.contains("Describe the problem"))
         assertTrue(body.contains("review before"))
+    }
+
+    @Test
+    fun exitReasonAndShortFingerprint() {
+        assertEquals("crash", exitReasonName(4))
+        assertEquals("low_memory", exitReasonName(3))
+        assertEquals("anr", exitReasonName(6))
+        assertEquals("user_requested", exitReasonName(10))
+        assertEquals("unknown(99)", exitReasonName(99))
+        assertEquals(
+            "Toolbox_v1.3.22.apk@abcdef012345",
+            shortFingerprint("Toolbox_v1.3.22.apk|123|2026-12-27|sha256:abcdef0123456789")
+        )
+        assertEquals("none", shortFingerprint(null))
+        assertEquals("none", shortFingerprint(""))
     }
 
     @Test

@@ -53,7 +53,8 @@ function makeDevice(seed = {}) {
     const fn = new Function(
         'localStorage', 'document', 'window', 'navigator', 'showToast',
         chunk + '\n;return { diagLog, diagEnabled, diagToggle, diagCopy, diagClear,' +
-        ' diagText, diagSanitize, diagLoad, diagSendUrl, DIAG_KEY, DIAG_LOG_KEY, DIAG_CAP };'
+        ' diagText, diagSanitize, diagLoad, diagSendUrl, diagShortFingerprint,' +
+        ' diagPlatform, DIAG_KEY, DIAG_LOG_KEY, DIAG_CAP };'
     );
     device.api = fn(localStorage, document, window, navigator, showToast);
     return device;
@@ -142,6 +143,21 @@ function makeDevice(seed = {}) {
     check('send body asks for a description + review',
         body.includes('Describe the problem') && body.includes('review before'));
     check('Settings card has Send log button', html.includes('onclick="diagSend()"'));
+}
+
+// Instrumentation helpers: short fingerprint + coarse platform.
+{
+    const d = makeDevice();
+    check('short fingerprint keeps name + 12 hex',
+        d.api.diagShortFingerprint('Toolbox_v1.3.22.apk|123|2026-12-27|sha256:abcdef0123456789')
+            === 'Toolbox_v1.3.22.apk@abcdef012345');
+    check('short fingerprint of none', d.api.diagShortFingerprint(null) === 'none');
+    check('platform is coarse (no UA string)',
+        !d.api.diagPlatform().includes('Mozilla'));
+    check('pagehide handler registered', typeof d.handlers.pagehide === 'function');
+    d.handlers.pagehide({ persisted: false });
+    const log = d.localStorage.getItem('toolbox_diagnostics_log') || '';
+    check('session end recorded on pagehide', log.includes('session end: pagehide'));
 }
 
 // Storage-key hygiene: toggle in all three lists, log never syncs.

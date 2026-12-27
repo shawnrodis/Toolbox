@@ -158,6 +158,55 @@ async function diagCopy() {
     }
     return ok;
 }
+// Coarse platform/browser for the startup line — never the full
+// user-agent string.
+function diagPlatform() {
+    try {
+        const ua = String((typeof navigator !== 'undefined' && navigator.userAgent) || '');
+        const os = /Android/i.test(ua) ? 'Android'
+            : /iPhone|iPad|iPod/i.test(ua) ? 'iOS'
+            : /Windows/i.test(ua) ? 'Windows'
+            : /Mac OS X|Macintosh/i.test(ua) ? 'macOS'
+            : /Linux/i.test(ua) ? 'Linux' : 'unknown';
+        const browser = (typeof navigator !== 'undefined' && navigator.brave) ? 'Brave'
+            : /Edg\//.test(ua) ? 'Edge'
+            : /Firefox\//.test(ua) ? 'Firefox'
+            : /Chrome\//.test(ua) ? 'Chrome'
+            : /Safari\//.test(ua) ? 'Safari' : 'unknown';
+        return os + '/' + browser;
+    } catch (e) { return 'unknown'; }
+}
+// GPU renderer via a throwaway WebGL context (often masked by the
+// browser, which is fine — coarse is enough). Context is released.
+function diagGpu() {
+    try {
+        const canvas = document.createElement('canvas');
+        const gl = canvas.getContext && (canvas.getContext('webgl') ||
+            canvas.getContext('experimental-webgl'));
+        if (!gl) return 'unavailable';
+        const ext = gl.getExtension && gl.getExtension('WEBGL_debug_renderer_info');
+        const renderer = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)
+            : gl.getParameter(gl.RENDERER);
+        const lose = gl.getExtension && gl.getExtension('WEBGL_lose_context');
+        if (lose) lose.loseContext();
+        return diagSanitize(String(renderer || 'unknown')).slice(0, 120);
+    } catch (e) { return 'unknown'; }
+}
+// Short form of an update asset fingerprint
+// (name|size|updated_at|sha256:<hex>): name + 12 hex of digest.
+function diagShortFingerprint(fp) {
+    if (!fp) return 'none';
+    const parts = String(fp).split('|');
+    const digest = (parts[3] || '').replace(/^sha256:/, '');
+    return digest.length >= 12 ? parts[0] + '@' + digest.slice(0, 12) : parts[0];
+}
+function diagNavType() {
+    try {
+        const nav = performance.getEntriesByType &&
+            performance.getEntriesByType('navigation')[0];
+        return (nav && nav.type) || 'unknown';
+    } catch (e) { return 'unknown'; }
+}
 // Send log: prefilled GitHub "new issue" URL carrying the recent
 // log. No token, nothing submitted by the page — the browser opens
 // the issue form and the user reviews/edits/submits it (issues are
@@ -297,12 +346,32 @@ if (typeof document !== 'undefined' && document.addEventListener) {
         diagLog('info', 'lifecycle: ' +
             (document.hidden ? 'background' : 'foreground'));
     });
+    // Session end/resume reasons: pagehide is the last reliable
+    // chance to persist a line before the page goes away;
+    // pageshow with persisted=true means a back/forward-cache
+    // restore rather than a fresh load.
+    window.addEventListener('pagehide', e => {
+        diagLog('info', 'session end: pagehide persisted=' +
+            !!(e && e.persisted));
+    });
+    window.addEventListener('pageshow', e => {
+        if (e && e.persisted) diagLog('info', 'session resume: bfcache restore');
+    });
 }
 diagLog('info', 'startup: Toolbox web v' + diagVersion() +
+    ', platform=' + diagPlatform() + ', nav=' + diagNavType() +
     (typeof window !== 'undefined' && window.screen
         ? ', display ' + window.screen.width + 'x' + window.screen.height +
-          ' @' + (window.devicePixelRatio || 1) + 'x'
+          ' @' + (window.devicePixelRatio || 1) + 'x' +
+          ', viewport ' + (window.innerWidth || '?') + 'x' +
+          (window.innerHeight || '?')
         : '') +
+    (typeof window !== 'undefined' && window.matchMedia
+        ? ', colorScheme=' +
+          (window.matchMedia('(prefers-color-scheme: dark)').matches
+              ? 'dark' : 'light')
+        : '') +
+    ', gpu=' + diagGpu() +
     (typeof navigator !== 'undefined'
         ? ', network=' + (navigator.onLine ? 'online' : 'offline') +
           ', language=' + (navigator.language || 'unknown')
@@ -4114,7 +4183,7 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
                 return { ok: true, applied: keys.length };
             } catch (err) {
                 syncSetStatus('Sync failed: ' + err.message);
-                if (typeof diagLog === 'function') diagLog('error', 'sync push failed: ' + err.message);
+                if (typeof diagLog === 'function') diagLog('error', 'sync push failed [' + (err.name || 'Error') + ']: ' + err.message);
                 return { ok: false, error: err.message };
             }
         }
@@ -4159,7 +4228,7 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
                 return { ok: true, applied };
             } catch (err) {
                 syncSetStatus('Sync failed: ' + err.message);
-                if (typeof diagLog === 'function') diagLog('error', 'sync pull failed: ' + err.message);
+                if (typeof diagLog === 'function') diagLog('error', 'sync pull failed [' + (err.name || 'Error') + ']: ' + err.message);
                 return { ok: false, error: err.message };
             }
         }
@@ -9737,7 +9806,9 @@ async function updateRunCheck(manual) {
         updateLatestCache = info;
         updateError = null;
         updateCheckOk = true;
-        if (typeof diagLog === 'function') diagLog('info', 'update check ok: current v' + toolboxVersion() + ', latest v' + info.version);
+        if (typeof diagLog === 'function') diagLog('info', 'update check ok: current v' + toolboxVersion() + ', latest v' + info.version +
+            ', installedFp=' + diagShortFingerprint(localStorage.getItem(UPDATE_LS_INSTALLED_FP)) +
+            ', latestFp=' + diagShortFingerprint(info.fingerprint));
         try {
             localStorage.setItem(UPDATE_LS_LATEST, info.version);
             localStorage.setItem(UPDATE_LS_HTML, info.htmlUrl || '');
@@ -9771,7 +9842,7 @@ async function updateRunCheck(manual) {
         } catch (e) { /* storage unavailable */ }
     } catch (e) {
         try { localStorage.setItem(UPDATE_LS_LAST_RESULT, 'check failed'); } catch (e2) { /* ignore */ }
-        if (typeof diagLog === 'function') diagLog('error', 'update check failed: ' + ((e && e.message) || e));
+        if (typeof diagLog === 'function') diagLog('error', 'update check failed [' + ((e && e.name) || 'Error') + ']: ' + ((e && e.message) || e));
         if (manual) updateError = "Couldn't check for updates — check your connection and try again.";
     }
     updateChecking = false;

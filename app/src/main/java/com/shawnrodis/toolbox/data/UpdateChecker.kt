@@ -800,7 +800,7 @@ class UpdateManager private constructor(
             rollbackFile = null
             Diagnostics.log("info", "auto-update: rollback installer presented")
         } catch (e: Exception) {
-            Diagnostics.log("error", "auto-update: rollback installer failed: ${e.message}")
+            Diagnostics.log("error", "auto-update: rollback installer failed [${e.javaClass.simpleName}]: ${e.message}")
         }
     }
 
@@ -983,7 +983,7 @@ class UpdateManager private constructor(
                 "auto-update: installer presented for Toolbox v${_state.value.latestVersion}"
             )
         } catch (e: Exception) {
-            Diagnostics.log("error", "auto-update: couldn't open installer: ${e.message}")
+            Diagnostics.log("error", "auto-update: couldn't open installer [${e.javaClass.simpleName}]: ${e.message}")
             _state.update {
                 it.copy(autoStatus = "Couldn't open the installer — use Settings > App Updates")
             }
@@ -1233,6 +1233,11 @@ class UpdateManager private constructor(
                 ) -> "patched build of v${rel.version} available"
                 else -> "up to date"
             }
+            Diagnostics.log(
+                "info",
+                "update fingerprints: installed=${shortFingerprint(installed)} " +
+                    "latest=${shortFingerprint(rel.apkFingerprint)} result=$result"
+            )
             store.setStringStateRaw(UPDATE_LAST_RESULT_KEY, result)
             _state.update {
                 it.copy(
@@ -1253,7 +1258,7 @@ class UpdateManager private constructor(
             lastCheckFinishedAtMs = System.currentTimeMillis()
             return true
         } catch (e: Exception) {
-            Diagnostics.log("error", "update check failed: ${e.message ?: e.javaClass.simpleName}")
+            Diagnostics.log("error", "update check failed [${e.javaClass.simpleName}]: ${e.message}")
             store.setStringStateRaw(UPDATE_LAST_RESULT_KEY, "check failed")
             _state.update {
                 it.copy(
@@ -1480,7 +1485,7 @@ class UpdateManager private constructor(
             Diagnostics.log("info", "update download verified: Toolbox v${_state.value.latestVersion}")
             out
         } catch (e: Exception) {
-            Diagnostics.log("error", "update download failed: ${e.message ?: e.javaClass.simpleName}")
+            Diagnostics.log("error", "update download failed [${e.javaClass.simpleName}]: ${e.message}")
             _state.update {
                 it.copy(
                     downloading = false,

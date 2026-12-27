@@ -91,6 +91,7 @@ import com.shawnrodis.toolbox.data.UpdateManager
 import com.shawnrodis.toolbox.data.isUpdateAvailable
 import com.shawnrodis.toolbox.data.patchAvailable
 import com.shawnrodis.toolbox.data.parseFirebaseConfig
+import com.shawnrodis.toolbox.data.shortFingerprint
 import com.shawnrodis.toolbox.data.syncConfigured
 import com.shawnrodis.toolbox.data.syncGetInterval
 import com.shawnrodis.toolbox.data.syncProviderOf
@@ -1193,7 +1194,7 @@ private fun DiagnosticsCard(store: AppStore, palette: SettingsPalette, diagnosti
                 .format(java.util.Date(at))
         } else "never"
         val result = updateState.lastCheckResult ?: "no result yet"
-        "fleet: Toolbox v$version role=android last-update-check=$whenText result=$result (installed v$version)"
+        "fleet: Toolbox v$version role=android last-update-check=$whenText result=$result (installed v$version fp=${shortFingerprint(updateState.installedFingerprint)})"
     }
 
     SettingsCard(palette) {

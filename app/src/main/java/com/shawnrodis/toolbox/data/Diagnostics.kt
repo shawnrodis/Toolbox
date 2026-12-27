@@ -193,6 +193,179 @@ fun githubIssueUrl(repo: String, appLabel: String, logText: String): String {
     return url
 }
 
+/** ApplicationExitInfo reason code -> stable name for the log. */
+fun exitReasonName(code: Int): String = when (code) {
+    1 -> "exit_self"
+    2 -> "signaled"
+    3 -> "low_memory"
+    4 -> "crash"
+    5 -> "crash_native"
+    6 -> "anr"
+    7 -> "initialization_failure"
+    8 -> "permission_change"
+    9 -> "excessive_resource_usage"
+    10 -> "user_requested"
+    11 -> "user_stopped"
+    12 -> "dependency_died"
+    13 -> "other"
+    else -> "unknown($code)"
+}
+
+/**
+ * Short form of an update asset fingerprint
+ * (name|size|updated_at|sha256:<hex>) for log lines: asset name
+ * plus the first 12 hex of the digest — enough to tell same-version
+ * patched builds apart without a 64-char hash in every line.
+ */
+fun shortFingerprint(fingerprint: String?): String {
+    if (fingerprint.isNullOrBlank()) return "none"
+    val parts = fingerprint.split("|")
+    val digest = parts.getOrNull(3)?.removePrefix("sha256:") ?: ""
+    return if (digest.length >= 12) "${parts[0]}@${digest.take(12)}"
+    else parts[0]
+}
+
+/** Signing-certificate SHA-256 prefix (signer continuity check). */
+fun signerSummary(context: Context): String = try {
+    val pm = context.packageManager
+    val sig = if (Build.VERSION.SDK_INT >= 28) {
+        @Suppress("DEPRECATION")
+        pm.getPackageInfo(
+            context.packageName, PackageManager.GET_SIGNING_CERTIFICATES
+        ).signingInfo?.apkContentsSigners?.firstOrNull()
+    } else {
+        @Suppress("DEPRECATION")
+        pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            .signatures?.firstOrNull()
+    }
+    if (sig == null) "unknown" else {
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(sig.toByteArray())
+            .joinToString("") { "%02x".format(it) }.take(16)
+    }
+} catch (e: Exception) {
+    "unknown"
+}
+
+/**
+ * Why the previous process ended (API 30+ ApplicationExitInfo):
+ * crash vs low-memory kill vs user stop vs ANR, with its status
+ * code and memory footprint. Null when unavailable / no record.
+ * The free-text description is deliberately not logged.
+ */
+fun previousExitSummary(context: Context): String? {
+    if (Build.VERSION.SDK_INT < 30) return null
+    return try {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE)
+            as? ActivityManager ?: return null
+        val info = am.getHistoricalProcessExitReasons(
+            context.packageName, 0, 1
+        ).firstOrNull() ?: return null
+        val stamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }
+            .format(Date(info.timestamp))
+        "previous session ended: reason=${exitReasonName(info.reason)} " +
+            "status=${info.status} importance=${info.importance} " +
+            "pss=${info.pss}KB rss=${info.rss}KB at=$stamp"
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/**
+ * GPU renderer/vendor/GL version from a throwaway 1x1 EGL pbuffer
+ * context, plus the advertised GLES version and Vulkan support.
+ * Call off the main thread; every failure degrades to "unknown".
+ */
+fun gpuSummary(context: Context): String {
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE)
+        as? ActivityManager
+    val gles = am?.deviceConfigurationInfo?.glEsVersion ?: "?"
+    val vulkan = try {
+        context.packageManager.hasSystemFeature(
+            PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL
+        )
+    } catch (e: Exception) {
+        false
+    }
+    var renderer = "unknown"
+    var vendor = "unknown"
+    var gl = "unknown"
+    try {
+        val display = android.opengl.EGL14.eglGetDisplay(
+            android.opengl.EGL14.EGL_DEFAULT_DISPLAY
+        )
+        if (display != android.opengl.EGL14.EGL_NO_DISPLAY) {
+            val version = IntArray(2)
+            if (android.opengl.EGL14.eglInitialize(display, version, 0, version, 1)) {
+                val configAttribs = intArrayOf(
+                    android.opengl.EGL14.EGL_SURFACE_TYPE,
+                    android.opengl.EGL14.EGL_PBUFFER_BIT,
+                    android.opengl.EGL14.EGL_RENDERABLE_TYPE,
+                    android.opengl.EGL14.EGL_OPENGL_ES2_BIT,
+                    android.opengl.EGL14.EGL_NONE
+                )
+                val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
+                val numConfigs = IntArray(1)
+                if (android.opengl.EGL14.eglChooseConfig(
+                        display, configAttribs, 0, configs, 0, 1, numConfigs, 0
+                    ) && numConfigs[0] > 0
+                ) {
+                    val contextAttribs = intArrayOf(
+                        android.opengl.EGL14.EGL_CONTEXT_CLIENT_VERSION, 2,
+                        android.opengl.EGL14.EGL_NONE
+                    )
+                    val eglContext = android.opengl.EGL14.eglCreateContext(
+                        display, configs[0],
+                        android.opengl.EGL14.EGL_NO_CONTEXT, contextAttribs, 0
+                    )
+                    val surfaceAttribs = intArrayOf(
+                        android.opengl.EGL14.EGL_WIDTH, 1,
+                        android.opengl.EGL14.EGL_HEIGHT, 1,
+                        android.opengl.EGL14.EGL_NONE
+                    )
+                    val surface = android.opengl.EGL14.eglCreatePbufferSurface(
+                        display, configs[0], surfaceAttribs, 0
+                    )
+                    if (eglContext != android.opengl.EGL14.EGL_NO_CONTEXT &&
+                        surface != android.opengl.EGL14.EGL_NO_SURFACE &&
+                        android.opengl.EGL14.eglMakeCurrent(
+                            display, surface, surface, eglContext
+                        )
+                    ) {
+                        renderer = android.opengl.GLES20.glGetString(
+                            android.opengl.GLES20.GL_RENDERER
+                        ) ?: renderer
+                        vendor = android.opengl.GLES20.glGetString(
+                            android.opengl.GLES20.GL_VENDOR
+                        ) ?: vendor
+                        gl = android.opengl.GLES20.glGetString(
+                            android.opengl.GLES20.GL_VERSION
+                        ) ?: gl
+                        android.opengl.EGL14.eglMakeCurrent(
+                            display,
+                            android.opengl.EGL14.EGL_NO_SURFACE,
+                            android.opengl.EGL14.EGL_NO_SURFACE,
+                            android.opengl.EGL14.EGL_NO_CONTEXT
+                        )
+                    }
+                    if (surface != android.opengl.EGL14.EGL_NO_SURFACE) {
+                        android.opengl.EGL14.eglDestroySurface(display, surface)
+                    }
+                    if (eglContext != android.opengl.EGL14.EGL_NO_CONTEXT) {
+                        android.opengl.EGL14.eglDestroyContext(display, eglContext)
+                    }
+                }
+                android.opengl.EGL14.eglTerminate(display)
+            }
+        }
+    } catch (e: Exception) {
+        // GPU probe is best-effort diagnostics only.
+    }
+    return "gpu: renderer=$renderer vendor=$vendor gl=$gl " +
+        "gles=$gles vulkan=$vulkan"
+}
+
 /** Drops oldest lines until the joined text fits [cap] characters. */
 fun diagTrim(lines: List<String>, cap: Int = DIAGNOSTICS_CAP): List<String> {
     var size = lines.sumOf { it.length + 1 }
@@ -486,14 +659,29 @@ object Diagnostics {
         log(
             "info",
             "startup: Toolbox Android v$appVersion (build ${build.ifEmpty { "?" }}) " +
-                "on ${deviceSummary()}, Android ${androidSummary()}, " +
+                "on ${deviceSummary()}, Android ${androidSummary()} " +
+                "osBuild=${Build.ID} patch=${Build.VERSION.SECURITY_PATCH} " +
+                "abi=${Build.SUPPORTED_ABIS.firstOrNull() ?: "?"} " +
+                "signer=${signerSummary(context)}, " +
                 "display ${dm.widthPixels}x${dm.heightPixels} @${dm.densityDpi}dpi " +
-                "fontScale=${config.fontScale} smallestWidth=${config.smallestScreenWidthDp}dp, " +
+                "density=${dm.density} fontScale=${config.fontScale} " +
+                "smallestWidth=${config.smallestScreenWidthDp}dp " +
+                "orientation=${config.orientation}, " +
+                "locale=${config.locales[0].toLanguageTag()} " +
+                "tz=${TimeZone.getDefault().id}, " +
                 "network=${networkSummary(context)}, " +
                 "memoryClass=${am?.memoryClass ?: -1}MB maxHeap=" +
                 "${Runtime.getRuntime().maxMemory() / (1024 * 1024)}MB, " +
                 "freeStorage=${freeMb}MB, logging ${if (enabled) "on" else "off"}"
         )
+        // Session context: how the previous process ended, and the
+        // GPU (probed off-thread so startup never waits on EGL).
+        previousExitSummary(context)?.let { log("info", it) }
+        Thread {
+            try {
+                log("info", gpuSummary(context.applicationContext))
+            } catch (e: Exception) { /* best effort */ }
+        }.apply { isDaemon = true; name = "diagnostics-gpu" }.start()
     }
 
     /** Keeps the gate current with the Settings toggle / synced value. */
