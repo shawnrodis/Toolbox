@@ -22,6 +22,9 @@
 // Never records API keys, tokens, passwords, sync hostnames, file
 // names/paths, or user data contents; messages are sanitised as a
 // backstop (whole URLs and paths dropped, secrets redacted).
+// Send log opens a prefilled GitHub issue form (sanitised,
+// truncated) for the user to review and submit; the page itself
+// sends nothing and holds no GitHub token.
 const DIAG_KEY = 'toolbox_diagnostics';
 const DIAG_LOG_KEY = 'toolbox_diagnostics_log';
 const DIAG_CAP = 262144; // 256 KB of text
@@ -154,6 +157,44 @@ async function diagCopy() {
             ok ? undefined : 'fa-solid fa-triangle-exclamation');
     }
     return ok;
+}
+// Send log: prefilled GitHub "new issue" URL carrying the recent
+// log. No token, nothing submitted by the page — the browser opens
+// the issue form and the user reviews/edits/submits it (issues are
+// public, so that form is the review step). Lines are re-sanitised
+// here as a backstop and oldest lines drop until the encoded URL
+// fits a conservative cap, so browsers/GitHub don't truncate the
+// tail of the log instead.
+function diagSendUrl() {
+    let lines = diagText().split('\n').map(diagSanitize).filter(Boolean);
+    if (!lines.length) lines = ['(log is empty)'];
+    const build = ls => {
+        const log = ls.join('\n').replace(/```/g, '` ` `');
+        const body = 'Describe the problem here:\n\n\n---\n' +
+            'Toolbox web v' + diagVersion() + ' diagnostics log ' +
+            '(sanitised, most recent part — please review before ' +
+            'submitting):\n\n```text\n' + log + '\n```\n';
+        return 'https://github.com/shawnrodis/Toolbox/issues/new?title=' +
+            encodeURIComponent('Bug report: Toolbox web v' + diagVersion()) +
+            '&body=' + encodeURIComponent(body);
+    };
+    let url = build(lines);
+    while (url.length > 7000 && lines.length > 1) {
+        lines = lines.slice(Math.max(1, Math.floor(lines.length / 10)));
+        url = build(lines);
+    }
+    return url;
+}
+function diagSend() {
+    diagLog('info', 'send log: opening GitHub issue form');
+    const url = diagSendUrl();
+    let opened = null;
+    try { opened = window.open(url, '_blank', 'noopener'); } catch (e) {}
+    if (!opened && typeof showToast === 'function') {
+        showToast('Browser blocked the GitHub tab — use Copy log instead.',
+            'fa-solid fa-triangle-exclamation');
+    }
+    return !!opened;
 }
 function diagClear() {
     diagBuffer = [];
@@ -2088,7 +2129,7 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
                             </div>
                             <div>
                                 <h3 class="font-bold text-xs text-slate-900 dark:text-white">Diagnostics</h3>
-                                <p class="text-[10px] text-slate-400">A local log for troubleshooting · never sent anywhere, never synced</p>
+                                <p class="text-[10px] text-slate-400">A local log for troubleshooting · stays on this device unless you send it, never synced</p>
                             </div>
                         </div>
                         <div class="flex items-center justify-between">
@@ -2101,10 +2142,11 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
                         <p id="diag-update-line" class="text-[10px] text-slate-400"></p>
                         <div class="flex items-center gap-2 flex-wrap">
                             <button onclick="diagCopy()" class="px-3 py-1.5 bg-slate-200 dark:bg-zinc-900 hover:bg-slate-300 dark:hover:bg-zinc-800 text-slate-900 dark:text-white rounded-xl font-bold text-xs transition active:scale-95">Copy log</button>
+                            <button onclick="diagSend()" class="px-3 py-1.5 bg-slate-200 dark:bg-zinc-900 hover:bg-slate-300 dark:hover:bg-zinc-800 text-slate-900 dark:text-white rounded-xl font-bold text-xs transition active:scale-95">Send log</button>
                             <button onclick="diagClear()" class="px-3 py-1.5 bg-slate-200 dark:bg-zinc-900 hover:bg-slate-300 dark:hover:bg-zinc-800 text-slate-900 dark:text-white rounded-xl font-bold text-xs transition active:scale-95">Clear log</button>
                             <span id="diag-status" class="text-[10px] text-slate-400"></span>
                         </div>
-                        <p class="text-[10px] text-slate-400">The log holds no API keys, tokens, passwords or contents of your data, and is capped — the oldest entries drop off. Copy it when reporting a problem. Reset Everything erases it.</p>
+                        <p class="text-[10px] text-slate-400">The log holds no API keys, tokens, passwords or contents of your data, and is capped — the oldest entries drop off. Send log opens a prefilled GitHub issue (public) with the recent log for you to review and submit; nothing is sent until you do. Reset Everything erases it.</p>
                     </div>
 
                     <!-- v1.3.18: Screenshots (capture every tab) -->
