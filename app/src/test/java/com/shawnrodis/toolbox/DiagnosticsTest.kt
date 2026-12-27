@@ -8,6 +8,7 @@ import com.shawnrodis.toolbox.data.crashFileName
 import com.shawnrodis.toolbox.data.diagSanitize
 import com.shawnrodis.toolbox.data.diagTail
 import com.shawnrodis.toolbox.data.diagTrim
+import com.shawnrodis.toolbox.data.githubIssueUrl
 import com.shawnrodis.toolbox.data.diagnosticsOn
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -114,6 +115,24 @@ class DiagnosticsTest {
         val tail = diagTail(lines, maxChars = 500)
         assertTrue(tail.sumOf { it.length + 1 } <= 500)
         assertEquals(lines.last(), tail.last())
+    }
+
+    @Test
+    fun sendLogUrl_prefilledSanitisedAndTruncated() {
+        val lines = (0 until 400).map { "send entry $it " + "y".repeat(80) } +
+            "fetch https://sync.example.com/x?token=<redacted> failed"
+        val url = githubIssueUrl(
+            "shawnrodis/Toolbox", "Toolbox Android v1.3.22", lines.joinToString("\n")
+        )
+        assertTrue(url.startsWith("https://github.com/shawnrodis/Toolbox/issues/new?title="))
+        assertTrue(url.length <= 7000)
+        val body = java.net.URLDecoder.decode(url.substringAfter("&body="), "UTF-8")
+        assertTrue(body.contains("send entry 399"))
+        assertFalse(body.contains("send entry 0 "))
+        assertFalse(body.contains("sync.example.com"))
+        assertFalse(body.contains("SECRET9"))
+        assertTrue(body.contains("Describe the problem"))
+        assertTrue(body.contains("review before"))
     }
 
     @Test

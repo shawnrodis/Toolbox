@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import java.io.File
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -38,6 +39,10 @@ import java.util.TimeZone
  * on API 26-28 when the storage permission is granted, otherwise
  * the app-specific external Downloads folder) — only while logging
  * is on; off means no log lines and no crash file.
+ *
+ * Send log opens a prefilled GitHub issue form in the browser
+ * (sanitised, truncated); the user reviews and submits it — the
+ * app itself sends nothing and holds no GitHub token.
  *
  * Never records API keys, tokens, passwords, sync hostnames, file
  * names/paths, or user data contents; messages are sanitised as a
@@ -155,6 +160,37 @@ fun buildCrashReport(
     if (recentLog.isEmpty()) sb.append("(empty)\n")
     else recentLog.forEach { sb.append(diagSanitize(it)).append('\n') }
     return sb.toString()
+}
+
+/**
+ * Prefilled GitHub "new issue" URL carrying the recent log, for the
+ * Send log button. No token and nothing is submitted by the app: the
+ * browser opens the issue form and the user reviews/edits/submits it
+ * themselves (GitHub issues are public, so the form is the review
+ * step). Every line is re-sanitised here as a backstop, and oldest
+ * lines drop until the encoded URL fits a conservative length cap —
+ * long URLs get truncated by some browsers/GitHub, which would lose
+ * the tail of the log instead of the head.
+ */
+fun githubIssueUrl(repo: String, appLabel: String, logText: String): String {
+    val title = "Bug report: $appLabel"
+    var lines = logText.lines().map { diagSanitize(it) }.filter { it.isNotEmpty() }
+    if (lines.isEmpty()) lines = listOf("(log is empty)")
+    fun build(ls: List<String>): String {
+        val log = ls.joinToString("\n").replace("```", "` ` `")
+        val body = "Describe the problem here:\n\n\n---\n" +
+            "$appLabel diagnostics log (sanitised, most recent part — " +
+            "please review before submitting):\n\n```text\n$log\n```\n"
+        return "https://github.com/$repo/issues/new?title=" +
+            URLEncoder.encode(title, "UTF-8") +
+            "&body=" + URLEncoder.encode(body, "UTF-8")
+    }
+    var url = build(lines)
+    while (url.length > 7000 && lines.size > 1) {
+        lines = lines.drop(maxOf(1, lines.size / 10))
+        url = build(lines)
+    }
+    return url
 }
 
 /** Drops oldest lines until the joined text fits [cap] characters. */
@@ -518,6 +554,14 @@ object Diagnostics {
         val head = "Toolbox diagnostics log · Android Edition v$version" +
             " · copied $stamp · logging ${if (enabled) "on" else "off"}"
         head + "\n" + if (buffer.isEmpty()) "(log is empty)" else buffer.joinToString("\n")
+    }
+
+    /** Send log button: issue-form URL for this app's own repo. */
+    fun sendLogUrl(): String {
+        log("info", "send log: opening GitHub issue form")
+        return githubIssueUrl(
+            "shawnrodis/Toolbox", "Toolbox Android v$version", text()
+        )
     }
 
     fun entryCount(): Int = synchronized(lock) { buffer.size }

@@ -1199,7 +1199,7 @@ private fun DiagnosticsCard(store: AppStore, palette: SettingsPalette, diagnosti
     SettingsCard(palette) {
         SettingsCardHeader(
             palette, Icons.Filled.MedicalServices, "Diagnostics",
-            "A local log for troubleshooting · never sent anywhere, never synced"
+            "A local log for troubleshooting · stays on this device unless you send it, never synced"
         )
         Text(updateStatusLine, fontSize = 10.sp, color = palette.subtle)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1226,20 +1226,33 @@ private fun DiagnosticsCard(store: AppStore, palette: SettingsPalette, diagnosti
             SettingsPillButton(palette, text = "Copy log") {
                 copyToClipboard(context, Diagnostics.text(), "Diagnostics log copied.")
             }
+            SettingsPillButton(palette, text = "Send log") {
+                // Opens the prefilled GitHub issue form; nothing is
+                // submitted until the user reviews and sends it there.
+                try {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(Diagnostics.sendLogUrl()))
+                    )
+                } catch (e: Exception) {
+                    toast(context, "No browser found — use Copy log instead.")
+                }
+            }
             SettingsPillButton(palette, text = "Clear log") {
                 Diagnostics.clear()
                 toast(context, "Diagnostics log cleared.")
             }
-            Text(
-                "$entries ${if (entries == 1) "entry" else "entries"} · $sizeKb KB",
-                fontSize = 10.sp, color = palette.subtle
-            )
         }
+        Text(
+            "$entries ${if (entries == 1) "entry" else "entries"} · $sizeKb KB",
+            fontSize = 10.sp, color = palette.subtle
+        )
         SettingsHint(
             palette,
             "The log holds no API keys, tokens, passwords or contents of your " +
-                "data, and is capped — the oldest entries drop off. Copy it when " +
-                "reporting a problem. Reset Everything erases it."
+                "data, and is capped — the oldest entries drop off. Send log opens " +
+                "a prefilled GitHub issue (public) with the recent log for you " +
+                "to review and submit; nothing is sent until you do. Reset " +
+                "Everything erases it."
         )
     }
 }

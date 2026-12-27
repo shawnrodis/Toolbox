@@ -53,7 +53,7 @@ function makeDevice(seed = {}) {
     const fn = new Function(
         'localStorage', 'document', 'window', 'navigator', 'showToast',
         chunk + '\n;return { diagLog, diagEnabled, diagToggle, diagCopy, diagClear,' +
-        ' diagText, diagSanitize, diagLoad, DIAG_KEY, DIAG_LOG_KEY, DIAG_CAP };'
+        ' diagText, diagSanitize, diagLoad, diagSendUrl, DIAG_KEY, DIAG_LOG_KEY, DIAG_CAP };'
     );
     device.api = fn(localStorage, document, window, navigator, showToast);
     return device;
@@ -123,6 +123,25 @@ function makeDevice(seed = {}) {
     check('clear empties the stored log',
         d.localStorage.getItem('toolbox_diagnostics_log') === null);
     check('copy after clear says empty', d.api.diagText().includes('(log is empty)'));
+}
+
+// Send log: prefilled GitHub issue URL, sanitised + truncated.
+{
+    const d = makeDevice();
+    for (let i = 0; i < 400; i++) d.api.diagLog('info', 'send entry ' + i + ' ' + 'y'.repeat(80));
+    d.api.diagLog('error', 'fetch https://sync.example.com/x?token=<redacted> failed');
+    const url = d.api.diagSendUrl();
+    check('send url targets Toolbox issues/new',
+        url.startsWith('https://github.com/shawnrodis/Toolbox/issues/new?title='));
+    check('send url length capped', url.length <= 7000);
+    const body = decodeURIComponent(url.split('&body=')[1]);
+    check('send body keeps the newest line', body.includes('send entry 399'));
+    check('send body drops oldest lines', !body.includes('send entry 0 '));
+    check('send body sanitised (no host/secret)',
+        !body.includes('sync.example.com') && !body.includes('SECRET9'));
+    check('send body asks for a description + review',
+        body.includes('Describe the problem') && body.includes('review before'));
+    check('Settings card has Send log button', html.includes('onclick="diagSend()"'));
 }
 
 // Storage-key hygiene: toggle in all three lists, log never syncs.
