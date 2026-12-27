@@ -51,29 +51,33 @@ const val DIAGNOSTICS_LINE_MAX = 500
 /** On unless the stored toggle value is exactly "off" (absent = on). */
 fun diagnosticsOn(stored: String?): Boolean = stored != "off"
 
+// Precompiled once: diagSanitize runs on every log line (and on
+// every line of a crash report tail), so recompiling these per
+// call was pure overhead. Patterns unchanged.
+private val DIAG_URL_RE = Regex("""https?://[^\s'")]+""")
+private val DIAG_CONTENT_URI_RE = Regex("""content://[^\s'")]+""")
+private val DIAG_PATH_RE = Regex("""(?<![\w.])/(?:storage|data|sdcard|mnt|home|Users)/[^\s'")]*""")
+private val DIAG_EMAIL_RE = Regex("""[\w.+-]+@[\w-]+\.[\w.-]+""")
+private val DIAG_FILE_RE = Regex("""\b[\w.-]+\.(?:jpe?g|png|heic|heif|webp|gif|pdf|mp4|mov)\b""", RegexOption.IGNORE_CASE)
+private val DIAG_SECRET_RE = Regex("""\b(token|api[-_ ]?key|password|secret|authorization|auth)\b\s*[:=]\s*\S+""", RegexOption.IGNORE_CASE)
+private val DIAG_BEARER_RE = Regex("""\bBearer\s+\S+""", RegexOption.IGNORE_CASE)
+private val DIAG_WHITESPACE_RE = Regex("""\s+""")
+
 /** Backstop sanitiser, mirroring the web edition's diagSanitize(). */
 fun diagSanitize(msg: String?): String {
     var out = msg ?: ""
     // Whole URLs go, host included: a sync server hostname is the
     // user's own infrastructure and never belongs in a shared log.
-    out = Regex("""https?://[^\s'")]+""").replace(out, "[url]")
-    out = Regex("""content://[^\s'")]+""").replace(out, "[content-uri]")
+    out = DIAG_URL_RE.replace(out, "[url]")
+    out = DIAG_CONTENT_URI_RE.replace(out, "[content-uri]")
     // Absolute paths (photo/document locations) go too.
-    out = Regex("""(?<![\w.])/(?:storage|data|sdcard|mnt|home|Users)/[^\s'")]*""")
-        .replace(out, "[path]")
-    out = Regex("""[\w.+-]+@[\w-]+\.[\w.-]+""").replace(out, "[email]")
+    out = DIAG_PATH_RE.replace(out, "[path]")
+    out = DIAG_EMAIL_RE.replace(out, "[email]")
     // Bare photo/document file names (incl. pre-patch log tails).
-    out = Regex(
-        """\b[\w.-]+\.(?:jpe?g|png|heic|heif|webp|gif|pdf|mp4|mov)\b""",
-        RegexOption.IGNORE_CASE
-    ).replace(out, "[file]")
-    out = Regex(
-        """\b(token|api[-_ ]?key|password|secret|authorization|auth)\b\s*[:=]\s*\S+""",
-        RegexOption.IGNORE_CASE
-    ).replace(out, "$1=[redacted]")
-    out = Regex("""\bBearer\s+\S+""", RegexOption.IGNORE_CASE)
-        .replace(out, "Bearer [redacted]")
-    out = out.replace(Regex("""\s+"""), " ").trim()
+    out = DIAG_FILE_RE.replace(out, "[file]")
+    out = DIAG_SECRET_RE.replace(out, "$1=[redacted]")
+    out = DIAG_BEARER_RE.replace(out, "Bearer [redacted]")
+    out = out.replace(DIAG_WHITESPACE_RE, " ").trim()
     if (out.length > DIAGNOSTICS_LINE_MAX) {
         out = out.substring(0, DIAGNOSTICS_LINE_MAX) + "…"
     }
