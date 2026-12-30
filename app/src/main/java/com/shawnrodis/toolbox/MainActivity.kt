@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
     // from a dismissed prompt backs that build off (UpdateChecker).
     override fun onResume() {
         super.onResume()
+        Diagnostics.setForeground(true)
         Diagnostics.log(
             "info",
             "lifecycle: foreground, network=${Diagnostics.networkSummary(this)}"
@@ -113,6 +114,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        Diagnostics.setForeground(false)
         Diagnostics.log("info", "lifecycle: background")
         UpdateManager.peek()?.onBackground()
         super.onPause()
@@ -144,6 +146,7 @@ class MainActivity : ComponentActivity() {
         // Diagnostics: uncaught-exception logger first, then the
         // buffer/toggle load + startup line once the store is ready.
         Diagnostics.installCrashHandler(applicationContext)
+        Diagnostics.startStallWatchdog()
         enableEdgeToEdge()
         val store = AppStore(applicationContext)
         storeRef = store

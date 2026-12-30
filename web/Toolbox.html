@@ -33,6 +33,7 @@ let diagBuffer = null;
 let diagSuspended = false;
 let diagLastSig = '';
 let diagLastAt = 0;
+const diagStartedAt = Date.now();
 
 function diagEnabled() {
     try { return localStorage.getItem(DIAG_KEY) !== 'off'; }
@@ -100,12 +101,62 @@ function diagLog(level, msg) {
         diagRender();
     } catch (e) { /* logging must never break the app */ }
 }
+// Errors in the last hour of the buffer (ISO-prefixed [error] lines).
+function diagRecentErrorCount(buf, now) {
+    let n = 0;
+    for (const line of buf) {
+        if (line.indexOf(' [error] ') < 0) continue;
+        const at = Date.parse(line.split(' ')[0]);
+        if (!isNaN(at) && now - at >= 0 && now - at <= 3600000) n++;
+    }
+    return n;
+}
+// One-line health summary, first line of every copied/shared log.
+// Update state reuses the existing toolbox_update_* keys (read
+// directly: their constants live in the later update-checker block).
+function diagHealthLine() {
+    const buf = diagLoad();
+    let update = 'unknown';
+    try { update = (localStorage.getItem('toolbox_update_last_result') || 'unknown').replace(/ /g, '-'); } catch (e) {}
+    return 'health: app=Toolbox version=' + diagVersion() +
+        ' os=' + diagPlatform() +
+        ' uptime=' + Math.max(0, Math.floor((Date.now() - diagStartedAt) / 1000)) + 's' +
+        ' update=' + update +
+        ' errorsLastHour=' + diagRecentErrorCount(buf, Date.now()) +
+        ' entries=' + buf.length;
+}
+// Device clock minus server (GitHub Date header); null if unknown.
+function diagClockSkewMs(dateHeader, now) {
+    const server = dateHeader ? Date.parse(dateHeader) : NaN;
+    return isNaN(server) ? null : now - server;
+}
+// Warn-only pre-update checks: free storage vs the download and
+// clock skew vs GitHub. Never blocks an update.
+function diagPreUpdateWarnings(freeBytes, neededBytes, clockSkewMs) {
+    const out = [];
+    if (freeBytes != null && freeBytes >= 0 && neededBytes > 0) {
+        const want = Math.max(neededBytes * 2, neededBytes + 50 * 1024 * 1024);
+        if (freeBytes < want) out.push('low free disk: ' +
+            Math.floor(freeBytes / 1048576) + 'MB free, update is ' +
+            Math.floor(neededBytes / 1048576) + 'MB');
+    }
+    if (clockSkewMs != null && Math.abs(clockSkewMs) > 5 * 60000) {
+        out.push('device clock differs from GitHub by ' +
+            Math.round(clockSkewMs / 1000) + 's');
+    }
+    return out;
+}
+// Stall watchdog decision: >2s late heartbeat, once per episode.
+function diagStallShouldLog(gapMs, hidden, alreadyLogged) {
+    return !hidden && !alreadyLogged && gapMs > 2500;
+}
 function diagText() {
     const buf = diagLoad();
     const head = 'Toolbox diagnostics log · Web Edition v' + diagVersion() +
         ' · copied ' + new Date().toISOString() +
         ' · logging ' + (diagEnabled() ? 'on' : 'off');
-    return head + '\n' + (buf.length ? buf.join('\n') : '(log is empty)');
+    return diagHealthLine() + '\n' + head + '\n' +
+        (buf.length ? buf.join('\n') : '(log is empty)');
 }
 function diagRender() {
     try {
@@ -228,8 +279,10 @@ function diagSendUrl() {
             '&body=' + encodeURIComponent(body);
     };
     let url = build(lines);
+    const head = lines.length && lines[0].indexOf('health:') === 0 ? lines[0] : null;
     while (url.length > 7000 && lines.length > 1) {
         lines = lines.slice(Math.max(1, Math.floor(lines.length / 10)));
+        if (head && lines[0] !== head) lines = [head].concat(lines);
         url = build(lines);
     }
     return url;
@@ -285,6 +338,7 @@ function diagCrashDownload(kind, detail, stack) {
         diagCrashCount++;
         const tail = diagLoad().slice(-200).join('\n');
         const report = [
+            diagHealthLine(),
             'Toolbox crash report',
             'App: Toolbox (web)',
             'Version: ' + diagVersion(),
@@ -357,6 +411,25 @@ if (typeof document !== 'undefined' && document.addEventListener) {
     window.addEventListener('pageshow', e => {
         if (e && e.persisted) diagLog('info', 'session resume: bfcache restore');
     });
+}
+// UI stall watchdog: a 500 ms heartbeat; a tick arriving >2 s late
+// (gap >2.5 s) while visible means the main thread was blocked.
+// Logged once per episode; hidden-tab timer throttling never counts.
+if (typeof setInterval === 'function') {
+    let diagLastBeat = Date.now();
+    let diagStallLogged = false;
+    setInterval(() => {
+        const now = Date.now();
+        const gap = now - diagLastBeat;
+        const hidden = typeof document !== 'undefined' && !!document.hidden;
+        if (diagStallShouldLog(gap, hidden, diagStallLogged)) {
+            diagStallLogged = true;
+            diagLog('warn', 'ui stall: main thread unresponsive >2s (gap ' + gap + 'ms)');
+        } else if (gap <= 2500) {
+            diagStallLogged = false;
+        }
+        diagLastBeat = now;
+    }, 500);
 }
 diagLog('info', 'startup: Toolbox web v' + diagVersion() +
     ', platform=' + diagPlatform() + ', nav=' + diagNavType() +
@@ -9765,6 +9838,7 @@ function updateIsHostedPages(loc) {
 }
 
 let updateChecking = false;
+let updateLastClockSkewMs = null; // device-vs-GitHub, from Date header
 let updateError = null;
 let updateLatestCache = null; // last parsed release info (this session)
 
@@ -9801,6 +9875,13 @@ async function updateRunCheck(manual) {
     try {
         const res = await fetch(UPDATE_API_URL, { headers: { 'Accept': 'application/vnd.github+json' } });
         if (!res.ok) throw new Error('HTTP ' + res.status);
+        if (typeof diagClockSkewMs === 'function') {
+            updateLastClockSkewMs = diagClockSkewMs(
+                res.headers && res.headers.get ? res.headers.get('date') : null, Date.now());
+            diagPreUpdateWarnings(null, 0, updateLastClockSkewMs).forEach(w => {
+                if (typeof diagLog === 'function') diagLog('warn', 'pre-update check: ' + w + ' (continuing anyway)');
+            });
+        }
         const info = updatePickAssets(await res.json());
         if (!info) throw new Error('bad response');
         updateLatestCache = info;
@@ -9885,6 +9966,26 @@ function updateFingerprintParts(fp) {
 }
 
 async function updateFetchVerified(info) {
+    // Warn-only pre-update check: free storage vs asset size and
+    // clock skew vs GitHub. Logged, never blocks the download.
+    try {
+        const want0 = updateFingerprintParts(info && info.fingerprint);
+        let freeBytes = null;
+        if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.estimate) {
+            const est = await navigator.storage.estimate();
+            if (est && est.quota != null) freeBytes = est.quota - (est.usage || 0);
+        }
+        if (typeof diagLog === 'function') {
+            diagLog('info', 'pre-update check: freeDisk=' +
+                (freeBytes == null ? 'unknown' : Math.floor(freeBytes / 1048576) + 'MB') +
+                ' updateSize=' + (want0 ? Math.floor(want0.size / 1048576) + 'MB' : 'unknown') +
+                ' clockSkew=' + (updateLastClockSkewMs == null ? 'unknown'
+                    : Math.round(updateLastClockSkewMs / 1000) + 's'));
+            diagPreUpdateWarnings(freeBytes, want0 ? want0.size : 0,
+                updateLastClockSkewMs).forEach(w =>
+                diagLog('warn', 'pre-update check: ' + w + ' (continuing anyway)'));
+        }
+    } catch (e) { /* diagnostics only */ }
     const want = updateFingerprintParts(info && info.fingerprint);
     if (!want) return null;
     if (typeof crypto === 'undefined' || !crypto.subtle) return null;

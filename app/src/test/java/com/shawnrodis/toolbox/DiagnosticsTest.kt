@@ -12,6 +12,12 @@ import com.shawnrodis.toolbox.data.exitReasonName
 import com.shawnrodis.toolbox.data.githubIssueUrl
 import com.shawnrodis.toolbox.data.shortFingerprint
 import com.shawnrodis.toolbox.data.diagnosticsOn
+import com.shawnrodis.toolbox.data.diagClockSkewMs
+import com.shawnrodis.toolbox.data.diagFingerprintSize
+import com.shawnrodis.toolbox.data.diagHealthLine
+import com.shawnrodis.toolbox.data.diagPreUpdateWarnings
+import com.shawnrodis.toolbox.data.diagRecentErrorCount
+import com.shawnrodis.toolbox.data.diagStallShouldLog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -150,6 +156,49 @@ class DiagnosticsTest {
         )
         assertEquals("none", shortFingerprint(null))
         assertEquals("none", shortFingerprint(""))
+    }
+
+    @Test
+    fun healthLine_firstLineFieldsAndRecentErrors() {
+        val now = 1_700_000_000_000L
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US)
+            .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+        val lines = listOf(
+            fmt.format(java.util.Date(now - 60_000)) + " [error] recent boom",
+            fmt.format(java.util.Date(now - 7_200_000)) + " [error] old boom",
+            fmt.format(java.util.Date(now - 60_000)) + " [info] fine"
+        )
+        assertEquals(1, diagRecentErrorCount(lines, now))
+        val health = diagHealthLine("Toolbox", "1.3.22", "Android-15", 42, "up-to-date", 1, 3)
+        assertEquals(
+            "health: app=Toolbox version=1.3.22 os=Android-15 uptime=42s " +
+                "update=up-to-date errorsLastHour=1 entries=3", health)
+        // Send-log truncation keeps the health line first.
+        val many = listOf(health) + (0 until 400).map { "entry $it " + "y".repeat(80) }
+        val url = githubIssueUrl("shawnrodis/Toolbox", "Toolbox Android v1.3.22", many.joinToString("\n"))
+        val body = java.net.URLDecoder.decode(url.substringAfter("&body="), "UTF-8")
+        assertTrue(body.contains(health))
+        assertTrue(body.indexOf(health) < body.indexOf("entry 399"))
+    }
+
+    @Test
+    fun preUpdateWarnings_warnOnlyThresholds() {
+        val mb = 1024L * 1024
+        assertTrue(diagPreUpdateWarnings(500 * mb, 42 * mb, 1_000).isEmpty())
+        assertEquals(1, diagPreUpdateWarnings(50 * mb, 42 * mb, 0).size)
+        assertEquals(1, diagPreUpdateWarnings(-1, 0, 10 * 60_000).size)
+        assertTrue(diagPreUpdateWarnings(-1, 0, null).isEmpty())
+        assertEquals(123L, diagFingerprintSize("Toolbox_v1.3.22.apk|123|2026-12-27|sha256:abc"))
+        assertEquals(5_000L, diagClockSkewMs(1_000, 6_000))
+        assertEquals(null, diagClockSkewMs(0, 6_000))
+    }
+
+    @Test
+    fun stallWatchdog_thresholdForegroundDedupe() {
+        assertTrue(diagStallShouldLog(2_001, foreground = true, alreadyLogged = false))
+        assertFalse(diagStallShouldLog(2_000, foreground = true, alreadyLogged = false))
+        assertFalse(diagStallShouldLog(9_000, foreground = false, alreadyLogged = false))
+        assertFalse(diagStallShouldLog(9_000, foreground = true, alreadyLogged = true))
     }
 
     @Test

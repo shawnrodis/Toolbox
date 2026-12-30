@@ -53,7 +53,8 @@ function makeDevice(seed = {}) {
     const fn = new Function(
         'localStorage', 'document', 'window', 'navigator', 'showToast',
         chunk + '\n;return { diagLog, diagEnabled, diagToggle, diagCopy, diagClear,' +
-        ' diagText, diagSanitize, diagLoad, diagSendUrl, diagShortFingerprint,' +
+        ' diagText, diagSanitize, diagLoad, diagSendUrl, diagShortFingerprint, diagHealthLine,' +
+        ' diagRecentErrorCount, diagClockSkewMs, diagPreUpdateWarnings, diagStallShouldLog,' +
         ' diagPlatform, DIAG_KEY, DIAG_LOG_KEY, DIAG_CAP };'
     );
     device.api = fn(localStorage, document, window, navigator, showToast);
@@ -158,6 +159,41 @@ function makeDevice(seed = {}) {
     d.handlers.pagehide({ persisted: false });
     const log = d.localStorage.getItem('toolbox_diagnostics_log') || '';
     check('session end recorded on pagehide', log.includes('session end: pagehide'));
+}
+
+// Health summary first line + pre-update warnings + stall watchdog.
+{
+    const d = makeDevice({ toolbox_update_last_result: 'up to date' });
+    d.api.diagLog('error', 'recent boom');
+    const text = d.api.diagText();
+    const first = text.split('\n')[0];
+    check('health line is first in copied log', first.startsWith('health: app=Toolbox'));
+    check('health line has version/os/uptime/update/errors',
+        first.includes('version=1.3.21') && first.includes('os=') &&
+        /uptime=\d+s/.test(first) && first.includes('update=up-to-date') &&
+        first.includes('errorsLastHour=1'));
+    for (let i = 0; i < 400; i++) d.api.diagLog('info', 'send entry ' + i + ' ' + 'y'.repeat(80));
+    const body = decodeURIComponent(d.api.diagSendUrl().split('&body=')[1]);
+    check('send log keeps health line first under truncation',
+        body.includes('health: app=Toolbox') &&
+        body.indexOf('health: app=Toolbox') < body.indexOf('send entry 399'));
+    check('clock skew from Date header',
+        d.api.diagClockSkewMs(new Date(1000000).toUTCString(), 1005000) === 5000);
+    check('clock skew unknown without header', d.api.diagClockSkewMs(null, 1) === null);
+    check('pre-update ok when disk + clock fine',
+        d.api.diagPreUpdateWarnings(500 * 1048576, 42 * 1048576, 1000).length === 0);
+    check('pre-update warns low disk',
+        d.api.diagPreUpdateWarnings(50 * 1048576, 42 * 1048576, 0).length === 1);
+    check('pre-update warns clock skew',
+        d.api.diagPreUpdateWarnings(null, 0, 10 * 60000).length === 1);
+    check('stall watchdog threshold/hidden/dedupe',
+        d.api.diagStallShouldLog(2600, false, false) === true &&
+        d.api.diagStallShouldLog(2500, false, false) === false &&
+        d.api.diagStallShouldLog(9000, true, false) === false &&
+        d.api.diagStallShouldLog(9000, false, true) === false);
+    check('no new storage keys from health line',
+        [...d.localStorage._map.keys()].every(k =>
+            ['toolbox_diagnostics_log', 'toolbox_update_last_result'].includes(k)));
 }
 
 // Storage-key hygiene: toggle in all three lists, log never syncs.

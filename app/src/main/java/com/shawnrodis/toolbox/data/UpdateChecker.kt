@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.StatFs
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -516,6 +517,8 @@ class UpdateManager private constructor(
     // automatic checks that race on a fresh opening / warm resume.
     @Volatile private var lastCheckFinishedAtMs = 0L
     @Volatile private var lastCheckOk = false
+    // Device-vs-GitHub clock skew from the last check's Date header.
+    @Volatile private var lastClockSkewMs: Long? = null
     private val checkClaimLock = Any()
 
     /** Set by MainActivity: true while the app is fullscreen. The
@@ -1194,6 +1197,9 @@ class UpdateManager private constructor(
                 "info",
                 "update check ok: current v${currentVersion()}, latest v${rel.version}"
             )
+            diagPreUpdateWarnings(-1L, 0L, lastClockSkewMs).forEach {
+                Diagnostics.log("warn", "pre-update check: $it (continuing anyway)")
+            }
             // One batched transaction for all check bookkeeping.
             val bookkeeping = mutableMapOf(
                 UPDATE_LATEST_VERSION_KEY to rel.version,
@@ -1291,6 +1297,10 @@ class UpdateManager private constructor(
         conn.setRequestProperty("User-Agent", "Toolbox-Android/${currentVersion()}")
         try {
             if (conn.responseCode != 200) throw IllegalStateException("HTTP ${conn.responseCode}")
+            // Clock-skew witness for the pre-update check (warn-only).
+            lastClockSkewMs = diagClockSkewMs(
+                conn.getHeaderFieldDate("Date", 0L), System.currentTimeMillis()
+            )
             return conn.inputStream.bufferedReader().use { it.readText() }
         } finally {
             conn.disconnect()
@@ -1335,6 +1345,21 @@ class UpdateManager private constructor(
         _state.update {
             it.copy(downloading = true, downloadPercent = -1, downloadError = null, readyFile = null)
         }
+        // Warn-only pre-update check: free disk vs asset size and
+        // clock skew vs GitHub. Logged, never blocks the download.
+        try {
+            val freeBytes = StatFs(appContext.cacheDir.absolutePath).availableBytes
+            val neededBytes = diagFingerprintSize(_state.value.apkFingerprint)
+            Diagnostics.log(
+                "info",
+                "pre-update check: freeDisk=${freeBytes / (1024 * 1024)}MB " +
+                    "updateSize=${neededBytes / (1024 * 1024)}MB " +
+                    "clockSkew=${lastClockSkewMs?.let { "${it / 1000}s" } ?: "unknown"}"
+            )
+            diagPreUpdateWarnings(freeBytes, neededBytes, lastClockSkewMs).forEach {
+                Diagnostics.log("warn", "pre-update check: $it (continuing anyway)")
+            }
+        } catch (e: Exception) { /* diagnostics only */ }
         return withContext(Dispatchers.IO) {
             try {
             val dir = File(appContext.cacheDir, "updates").apply { mkdirs() }

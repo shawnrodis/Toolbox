@@ -9,6 +9,10 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
 import android.os.StatFs
 import android.provider.MediaStore
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -122,9 +126,11 @@ fun buildCrashReport(
     timestampIso: String,
     threadName: String,
     error: Throwable,
-    recentLog: List<String>
+    recentLog: List<String>,
+    healthLine: String? = null
 ): String {
     val sb = StringBuilder()
+    if (!healthLine.isNullOrBlank()) sb.append(healthLine).append('\n')
     sb.append(app).append(" crash report\n")
     sb.append("App: ").append(app).append('\n')
     sb.append("Version: ").append(version).append(" (build ").append(build).append(")\n")
@@ -186,8 +192,12 @@ fun githubIssueUrl(repo: String, appLabel: String, logText: String): String {
             "&body=" + URLEncoder.encode(body, "UTF-8")
     }
     var url = build(lines)
+    // The health summary is the first line; truncation drops the
+    // oldest log lines after it, never the health line itself.
+    val head = if (lines.firstOrNull()?.startsWith("health:") == true) lines.first() else null
     while (url.length > 7000 && lines.size > 1) {
         lines = lines.drop(maxOf(1, lines.size / 10))
+        if (head != null && lines.firstOrNull() != head) lines = listOf(head) + lines
         url = build(lines)
     }
     return url
@@ -224,6 +234,55 @@ fun shortFingerprint(fingerprint: String?): String {
     return if (digest.length >= 12) "${parts[0]}@${digest.take(12)}"
     else parts[0]
 }
+
+/** Errors in the last hour of [lines] (ISO-prefixed [error] lines). */
+fun diagRecentErrorCount(lines: List<String>, nowMs: Long): Int {
+    val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        .apply { timeZone = TimeZone.getTimeZone("UTC") }
+    return lines.count { line ->
+        if (!line.contains(" [error] ")) return@count false
+        val at = try { fmt.parse(line.substringBefore(' '))?.time } catch (e: Exception) { null }
+        at != null && nowMs - at in 0..3_600_000L
+    }
+}
+
+/** One-line health summary, first line of every copied/shared log. */
+fun diagHealthLine(
+    app: String, version: String, os: String, uptimeSec: Long,
+    updateState: String, recentErrors: Int, entries: Int
+): String = "health: app=$app version=$version os=$os " +
+    "uptime=${uptimeSec.coerceAtLeast(0)}s update=$updateState " +
+    "errorsLastHour=$recentErrors entries=$entries"
+
+/** Device clock minus server clock; null when either is unknown. */
+fun diagClockSkewMs(serverMs: Long, nowMs: Long): Long? =
+    if (serverMs > 0) nowMs - serverMs else null
+
+/** Asset size from a name|size|updated_at|digest fingerprint. */
+fun diagFingerprintSize(fingerprint: String?): Long =
+    fingerprint?.split("|")?.getOrNull(1)?.toLongOrNull() ?: 0L
+
+/**
+ * Warn-only pre-update checks: free disk vs the download (install
+ * needs the APK plus room to unpack it) and clock skew vs GitHub
+ * (a skewed clock breaks TLS and update timing). Never blocks.
+ */
+fun diagPreUpdateWarnings(freeBytes: Long, neededBytes: Long, clockSkewMs: Long?): List<String> {
+    val out = mutableListOf<String>()
+    if (freeBytes >= 0 && neededBytes > 0) {
+        val want = maxOf(neededBytes * 2, neededBytes + 50L * 1024 * 1024)
+        if (freeBytes < want) out += "low free disk: ${freeBytes / (1024 * 1024)}MB free, " +
+            "update is ${neededBytes / (1024 * 1024)}MB"
+    }
+    if (clockSkewMs != null && kotlin.math.abs(clockSkewMs) > 5 * 60_000L) {
+        out += "device clock differs from GitHub by ${clockSkewMs / 1000}s"
+    }
+    return out
+}
+
+/** Stall watchdog decision: >2s without a main-thread beat, once per episode. */
+fun diagStallShouldLog(gapMs: Long, foreground: Boolean, alreadyLogged: Boolean): Boolean =
+    foreground && !alreadyLogged && gapMs > 2_000L
 
 /** Signing-certificate SHA-256 prefix (signer continuity check). */
 fun signerSummary(context: Context): String = try {
@@ -392,6 +451,10 @@ object Diagnostics {
     // Per-signature throttle: alternating repeats (A B A B) are
     // capped too, not just back-to-back ones. Bounded; oldest drop.
     private val recentSigs = LinkedHashMap<String, Long>()
+    @Volatile private var foreground = false
+    @Volatile private var lastBeatMs = 0L
+    @Volatile private var stallLogged = false
+    @Volatile private var watchdogStarted = false
 
     /**
      * Plain-file mirror of the toggle. The real toggle lives in
@@ -527,7 +590,8 @@ object Diagnostics {
                             .format(Date(now)),
                         threadName = thread.name,
                         error = error,
-                        recentLog = tail
+                        recentLog = tail,
+                        healthLine = healthLine(tail)
                     )
                     val outcome = writeCrashFile(context.applicationContext, name, report)
                     log("error", "crash report $outcome: $name")
@@ -734,14 +798,80 @@ object Diagnostics {
         } catch (e: Exception) { /* logging must never break the app */ }
     }
 
-    /** Header + buffer, ready for the clipboard. */
+    /** One-line health summary from live state (see diagHealthLine). */
+    fun healthLine(lines: List<String>? = null): String {
+        val snapshot = lines ?: synchronized(lock) { buffer.toList() }
+        val update = try {
+            val st = UpdateManager.peek()?.state?.value
+            when {
+                st == null -> "unknown"
+                st.downloading -> "downloading ${st.downloadPercent}%"
+                st.checking -> "checking"
+                st.downloadError != null -> "download-failed"
+                else -> (st.lastCheckResult ?: "unknown").replace(' ', '-')
+            }
+        } catch (e: Exception) { "unknown" }
+        val uptimeSec = try {
+            (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()) / 1000
+        } catch (e: Exception) { 0L }
+        return diagHealthLine(
+            "Toolbox", version.ifEmpty { "unknown" },
+            "Android-${androidSummary().replace(' ', '-')}",
+            uptimeSec, update,
+            diagRecentErrorCount(snapshot, System.currentTimeMillis()),
+            snapshot.size
+        )
+    }
+
+    /** MainActivity onResume/onPause: stalls only count in foreground. */
+    fun setForeground(value: Boolean) {
+        foreground = value
+        lastBeatMs = SystemClock.elapsedRealtime()
+        stallLogged = false
+    }
+
+    /**
+     * UI stall watchdog: a main-thread heartbeat every 500 ms; a
+     * background thread logs once per episode when the beat is
+     * >2 s late while foregrounded (background/process-freeze gaps
+     * never count — the beat resets on resume). Idempotent.
+     */
+    fun startStallWatchdog() {
+        synchronized(lock) {
+            if (watchdogStarted) return
+            watchdogStarted = true
+        }
+        lastBeatMs = SystemClock.elapsedRealtime()
+        val handler = Handler(Looper.getMainLooper())
+        val beat = object : Runnable {
+            override fun run() {
+                lastBeatMs = SystemClock.elapsedRealtime()
+                stallLogged = false
+                handler.postDelayed(this, 500)
+            }
+        }
+        handler.post(beat)
+        Thread {
+            while (true) {
+                try { Thread.sleep(500) } catch (e: InterruptedException) { break }
+                val gap = SystemClock.elapsedRealtime() - lastBeatMs
+                if (diagStallShouldLog(gap, foreground, stallLogged)) {
+                    stallLogged = true
+                    log("warn", "ui stall: main thread unresponsive >2s (gap ${gap}ms)")
+                }
+            }
+        }.apply { isDaemon = true; name = "diagnostics-stall-watchdog" }.start()
+    }
+
+    /** Health line + header + buffer, ready for the clipboard. */
     fun text(): String = synchronized(lock) {
         val stamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
             .apply { timeZone = TimeZone.getTimeZone("UTC") }
             .format(Date())
         val head = "Toolbox diagnostics log · Android Edition v$version" +
             " · copied $stamp · logging ${if (enabled) "on" else "off"}"
-        head + "\n" + if (buffer.isEmpty()) "(log is empty)" else buffer.joinToString("\n")
+        healthLine(buffer.toList()) + "\n" + head + "\n" +
+            if (buffer.isEmpty()) "(log is empty)" else buffer.joinToString("\n")
     }
 
     /** Send log button: issue-form URL for this app's own repo. */
