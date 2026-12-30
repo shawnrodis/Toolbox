@@ -12,6 +12,7 @@ import android.view.PixelCopy
 import androidx.compose.runtime.mutableStateOf
 import androidx.navigation.NavController
 import com.shawnrodis.toolbox.Routes
+import com.shawnrodis.toolbox.data.Diagnostics
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.coroutines.resume
@@ -57,8 +58,11 @@ object ScreenshotTour {
         running.value = true
         status.value = ""
         var saved = 0
+        var currentSlug = ""
+        val startedAt = System.currentTimeMillis()
         try {
             for ((route, slug) in screens) {
+                currentSlug = slug
                 status.value = "Capturing $slug… (${saved + 1} of ${screens.size})"
                 navController.navigate(route) {
                     popUpTo(Routes.HOME) { inclusive = false }
@@ -72,9 +76,20 @@ object ScreenshotTour {
                 bitmap.recycle()
                 saved++
             }
+            Diagnostics.log(
+                "info",
+                "screenshot capture ok: $saved screen(s) in " +
+                    "${System.currentTimeMillis() - startedAt}ms"
+            )
             status.value = "Saved $saved screenshots to Downloads."
             toast(activity, "Saved $saved screenshots to Downloads.")
         } catch (e: Exception) {
+            Diagnostics.log(
+                "error",
+                "screenshot capture failed at $currentSlug after $saved " +
+                    "saved, ${System.currentTimeMillis() - startedAt}ms: " +
+                    (e.message ?: e.javaClass.simpleName)
+            )
             status.value = "Stopped after $saved screenshot(s): ${e.message}"
             toast(activity, "Screenshot capture failed.")
             try {

@@ -4383,6 +4383,8 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
             _lsSetItem(SYNC_META_KEY, '{}');
             _lsSetItem(SYNC_PENDING_KEY, '{}');
             syncMeta = {};
+            // Configured-or-not only: never the URL or token.
+            if (typeof diagLog === 'function') diagLog('info', 'sync: server settings saved, configured=' + syncConfigured() + ' (bookkeeping reset)');
             syncSetStatus(syncConfigured() ? 'Settings saved — syncing…' : 'Not configured — enter your sync server address and token');
             syncApplySchedule();
             if (syncConfigured()) syncStartup();
@@ -4410,6 +4412,9 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
         }
         function syncSaveProvider() {
             const sel = document.getElementById('sync-provider');
+            // Transition line: a provider switch wipes sync
+            // bookkeeping, so it explains any full re-seed after it.
+            if (typeof diagLog === 'function') diagLog('info', 'sync provider changed to ' + (sel ? sel.value : 'server') + ' (bookkeeping reset)');
             _lsSetItem(SYNC_PROVIDER_KEY, sel ? sel.value : 'server');
             // Fresh bookkeeping per backend, like changing the server.
             _lsSetItem(SYNC_META_KEY, '{}');
@@ -4588,6 +4593,9 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
             const email = ((document.getElementById('sync-fb-email') || {}).value || '').trim();
             const password = ((document.getElementById('sync-fb-password') || {}).value || '');
             if (!email || !password) { showToast('Enter your email and password first.', 'fa-solid fa-triangle-exclamation'); return; }
+            // Outcome only: never the email or password.
+            const authLabel = kind === 'signUp' ? 'sign-up' : 'sign-in';
+            const authStartedAt = Date.now();
             try {
                 const res = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:' + kind + '?key=' + cfg.apiKey, {
                     method: 'POST',
@@ -4598,6 +4606,7 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
                 if (!res.ok) {
                     const code = data && data.error && data.error.message
                         ? String(data.error.message).split(' : ')[0] : null;
+                    if (typeof diagLog === 'function') diagLog('error', 'sync: Firebase ' + authLabel + ' failed after ' + (Date.now() - authStartedAt) + 'ms: ' + (code || ('HTTP ' + res.status)));
                     const msg = fbAuthErrorMessage(code);
                     syncSetStatus(msg);
                     showToast(msg, 'fa-solid fa-triangle-exclamation');
@@ -4612,11 +4621,13 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
                 const pw = document.getElementById('sync-fb-password');
                 if (pw) pw.value = '';
                 fbRender();
+                if (typeof diagLog === 'function') diagLog('info', 'sync: Firebase ' + authLabel + ' ok in ' + (Date.now() - authStartedAt) + 'ms');
                 syncSetStatus('Signed in as ' + email);
                 showToast('Signed in as ' + email + '.');
                 syncApplySchedule();
                 syncStartup();
             } catch (err) {
+                if (typeof diagLog === 'function') diagLog('error', 'sync: Firebase ' + authLabel + ' failed after ' + (Date.now() - authStartedAt) + 'ms: ' + ((err && err.message) || err));
                 syncSetStatus('Firebase sign-in failed: ' + err.message);
                 showToast('Firebase sign-in failed: ' + err.message, 'fa-solid fa-triangle-exclamation');
             }
@@ -4624,6 +4635,7 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
         function syncFbSignUp() { fbAuthCall('signUp'); }
         function syncFbSignIn() { fbAuthCall('signInWithPassword'); }
         function syncFbSignOut() {
+            if (typeof diagLog === 'function') diagLog('info', 'sync: Firebase sign-out');
             _lsRemoveItem(FB_REFRESH_KEY);
             _lsRemoveItem(FB_UID_KEY);
             _lsRemoveItem(FB_EMAIL_KEY);
@@ -4643,9 +4655,11 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
             fbRender();
             const r = fbParseConfig(raw);
             if (r.config) {
+                if (typeof diagLog === 'function') diagLog('info', 'sync: Firebase config saved (bookkeeping reset)');
                 syncSetStatus('Firebase project saved (' + (r.config.projectId || 'your project') + ') — sign in below');
                 showToast('Firebase config saved — now create your sync account or sign in.');
             } else {
+                if (typeof diagLog === 'function') diagLog('warn', 'sync: Firebase config rejected, missing ' + r.missing.join(', '));
                 const msg = 'That config is missing: ' + r.missing.join(', ');
                 syncSetStatus(msg);
                 showToast(msg + '.', 'fa-solid fa-triangle-exclamation');

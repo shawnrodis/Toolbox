@@ -521,6 +521,9 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
      * backend must not suppress pulls from the other).
      */
     suspend fun setProvider(newProvider: String): String {
+        // Transition line: a provider switch wipes sync bookkeeping,
+        // so it explains any full re-seed that follows. Name only.
+        Diagnostics.log("info", "sync provider changed to $newProvider (bookkeeping reset)")
         store.setStringState(SYNC_PROVIDER_KEY, newProvider)
         store.setStringState(SYNC_META_KEY, "{}")
         store.setStringState(SYNC_PENDING_KEY, "{}")
@@ -547,11 +550,16 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
         store.setStringState(SYNC_PENDING_KEY, "{}")
         return when (val p = parseFirebaseConfig(raw)) {
             is FbConfigParse.Ok -> {
+                Diagnostics.log("info", "sync: Firebase config saved (bookkeeping reset)")
                 val where = p.config.projectId ?: "your project"
                 setStatus("Firebase project saved ($where) — sign in below")
                 "Firebase config saved — now create your sync account or sign in."
             }
             is FbConfigParse.Invalid -> {
+                Diagnostics.log(
+                    "warn",
+                    "sync: Firebase config rejected, missing ${p.missing.joinToString(", ")}"
+                )
                 val msg = "That config is missing: ${p.missing.joinToString(", ")}"
                 setStatus(msg)
                 "$msg."
@@ -573,6 +581,9 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
             if (email.isEmpty() || password.isEmpty()) {
                 return@withContext "Enter your email and password first."
             }
+            // Outcome only: never the email or password.
+            val authLabel = if (kind == "signUp") "sign-up" else "sign-in"
+            val startedAt = System.currentTimeMillis()
             try {
                 val conn = URL(
                     "https://identitytoolkit.googleapis.com/v1/accounts:$kind?key=${cfg.apiKey}"
@@ -587,19 +598,31 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
                     .put("password", password)
                     .put("returnSecureToken", true)
                 conn.outputStream.use { it.write(reqBody.toString().toByteArray(Charsets.UTF_8)) }
-                val code = conn.responseCode
-                if (code !in 200..299) {
+                val httpCode = conn.responseCode
+                if (httpCode !in 200..299) {
                     val errText = try {
                         conn.errorStream?.bufferedReader()?.readText() ?: ""
                     } catch (e: Exception) { "" }
                     conn.disconnect()
-                    val msg = fbAuthErrorMessage(parseIdentityErrorCode(errText))
+                    val code = parseIdentityErrorCode(errText)
+                    Diagnostics.log(
+                        "error",
+                        "sync: Firebase $authLabel failed after " +
+                            "${System.currentTimeMillis() - startedAt}ms: " +
+                            (code ?: "HTTP $httpCode")
+                    )
+                    val msg = fbAuthErrorMessage(code)
                     setStatus(msg)
                     return@withContext msg
                 }
                 val session = parseAuthResponse(conn.inputStream.bufferedReader().readText())
                 conn.disconnect()
                 if (session == null) {
+                    Diagnostics.log(
+                        "error",
+                        "sync: Firebase $authLabel failed after " +
+                            "${System.currentTimeMillis() - startedAt}ms: unexpected response"
+                    )
                     val msg = "Firebase returned an unexpected response — try again."
                     setStatus(msg)
                     return@withContext msg
@@ -611,11 +634,22 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
                 store.setStringStateRaw(FB_REFRESH_KEY, session.refreshToken)
                 store.setStringStateRaw(FB_UID_KEY, session.uid)
                 store.setStringStateRaw(FB_EMAIL_KEY, email)
+                Diagnostics.log(
+                    "info",
+                    "sync: Firebase $authLabel ok in " +
+                        "${System.currentTimeMillis() - startedAt}ms"
+                )
                 setStatus("Signed in as $email")
                 applySchedule()
                 tick()
                 "Signed in as $email."
             } catch (e: Exception) {
+                Diagnostics.log(
+                    "error",
+                    "sync: Firebase $authLabel failed after " +
+                        "${System.currentTimeMillis() - startedAt}ms: " +
+                        (e.message ?: e.javaClass.simpleName)
+                )
                 val msg = "Firebase sign-in failed: ${e.message}"
                 setStatus(msg)
                 msg
@@ -648,6 +682,11 @@ class SyncManager(private val appContext: Context, private val store: AppStore) 
         store.setStringState(SYNC_META_KEY, "{}")
         store.setStringState(SYNC_PENDING_KEY, "{}")
         val isConfigured = syncConfigured(newUrl, newToken)
+        // Configured-or-not only: never the URL or token.
+        Diagnostics.log(
+            "info",
+            "sync: server settings saved, configured=$isConfigured (bookkeeping reset)"
+        )
         setStatus(if (isConfigured) "Settings saved — syncing…" else "Not configured")
         applySchedule()
         if (isConfigured) tick()
@@ -735,6 +774,13 @@ class SyncWorker(appContext: Context, params: WorkerParameters) :
             mgr.tick()
             Result.success()
         } catch (e: Exception) {
+            // Push/pull failures log themselves; this is the outer
+            // failure that would otherwise retry invisibly.
+            Diagnostics.log(
+                "error",
+                "sync background tick failed (attempt $runAttemptCount, " +
+                    "retrying): " + (e.message ?: e.javaClass.simpleName)
+            )
             Result.retry()
         }
     }
