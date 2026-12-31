@@ -82,6 +82,9 @@ const val UPDATE_LAST_RESULT_KEY = "toolbox_update_last_result"
 const val UPDATE_CHANGELOG_KEY = "toolbox_update_changelog"
 const val UPDATE_CHANGELOG_FOR_FP_KEY = "toolbox_update_changelog_for_fp"
 const val UPDATE_CHANGELOG_SHOWN_FP_KEY = "toolbox_update_changelog_shown_fp"
+const val UPDATE_DELTA_MANIFEST_URL_KEY = "toolbox_update_delta_manifest_url"
+const val UPDATE_DELTA_ASSET_URLS_KEY = "toolbox_update_delta_asset_urls"
+const val UPDATE_APK_ASSET_NAME_KEY = "toolbox_update_apk_asset_name"
 const val UPDATE_FIRST_LAUNCH_FP_KEY = "toolbox_update_first_launch_fp"
 const val UPDATE_FIRST_LAUNCH_ATTEMPTS_KEY = "toolbox_update_first_launch_attempts"
 
@@ -225,6 +228,17 @@ fun updateBannerVisible(
 ): Boolean =
     updateBannerVisible(current, latest, dismissed) ||
         patchAvailable(current, latest, installedFingerprint, latestFingerprint, dismissedPatch)
+
+/** Persisted delta asset name -> URL map (JSON object); empty on junk. */
+fun parseDeltaAssetUrls(json: String?): Map<String, String> = try {
+    if (json.isNullOrBlank()) emptyMap() else {
+        val obj = JSONObject(json)
+        obj.keys().asSequence().associateWith { obj.optString(it) }
+            .filterValues { it.isNotEmpty() }
+    }
+} catch (e: Exception) {
+    emptyMap()
+}
 
 /** Lowercase hex SHA-256 of [bytes]. */
 fun sha256Hex(bytes: ByteArray): String =
@@ -392,7 +406,13 @@ data class LatestRelease(
     val releasePageUrl: String?,
     val apkFingerprint: String? = null, // name|size|updated_at|digest of the APK asset
     val apkDigest: String? = null,       // GitHub "sha256:<hex>" digest, when reported
-    val changelog: String = ""           // plain-text excerpt of the release body
+    val changelog: String = "",          // plain-text excerpt of the release body
+    val apkAssetName: String? = null,    // exact APK asset picked above
+    // Delta updates (patched 2026-12-31): the release's
+    // delta-manifest.json URL and every .bsdiff asset's verbatim
+    // download URL by exact name. URLs are never constructed.
+    val deltaManifestUrl: String? = null,
+    val deltaAssetUrls: Map<String, String> = emptyMap()
 )
 
 /**
@@ -422,6 +442,9 @@ fun parseLatestRelease(
     var html: String? = null
     var apkFingerprint: String? = null
     var apkDigest: String? = null
+    var apkAssetName: String? = null
+    var deltaManifestUrl: String? = null
+    val deltaAssetUrls = mutableMapOf<String, String>()
     val assets = json.optJSONArray("assets")
     if (assets != null) {
         for (want in wantedApkNames) {
@@ -432,6 +455,7 @@ fun parseLatestRelease(
                 val url = a.optString("browser_download_url")
                 if (url.isEmpty()) continue
                 apk = url
+                apkAssetName = want
                 apkDigest = a.optString("digest").ifEmpty { null }
                 apkFingerprint = assetFingerprint(
                     name = want,
@@ -448,9 +472,12 @@ fun parseLatestRelease(
             val a = assets.optJSONObject(i) ?: continue
             val url = a.optString("browser_download_url")
             if (url.isEmpty()) continue
-            if (html == null && a.optString("name") == "Toolbox_v$version.html") {
+            val name = a.optString("name")
+            if (html == null && name == "Toolbox_v$version.html") {
                 html = url
             }
+            if (name == "delta-manifest.json") deltaManifestUrl = url
+            if (name.endsWith(".bsdiff")) deltaAssetUrls[name] = url
         }
     }
     return LatestRelease(
@@ -460,7 +487,10 @@ fun parseLatestRelease(
         releasePageUrl = json.optString("html_url").ifEmpty { null },
         apkFingerprint = apkFingerprint,
         apkDigest = apkDigest,
-        changelog = changelogExcerpt(json.optString("body"))
+        changelog = changelogExcerpt(json.optString("body")),
+        apkAssetName = apkAssetName,
+        deltaManifestUrl = deltaManifestUrl,
+        deltaAssetUrls = deltaAssetUrls
     )
 }
 
@@ -485,7 +515,10 @@ data class UpdateUiState(
     val autoStatus: String? = null,     // automatic flow: deferred/backed-off reason
     val lastCheckAtMs: Long = 0L,
     val lastCheckResult: String? = null,
-    val changelogNote: String? = null   // dismissible after-update note
+    val changelogNote: String? = null,  // dismissible after-update note
+    val apkAssetName: String? = null,
+    val deltaManifestUrl: String? = null,
+    val deltaAssetUrls: Map<String, String> = emptyMap()
 )
 
 class UpdateManager private constructor(
@@ -559,6 +592,8 @@ class UpdateManager private constructor(
                 UPDATE_INSTALLED_FINGERPRINT_KEY, UPDATE_DISMISSED_PATCH_KEY,
                 UPDATE_PENDING_FINGERPRINT_KEY, UPDATE_PENDING_SINCE_KEY,
                 UPDATE_DISMISSED_KEY, UPDATE_LAST_CHECK_KEY,
+                UPDATE_DELTA_MANIFEST_URL_KEY, UPDATE_DELTA_ASSET_URLS_KEY,
+                UPDATE_APK_ASSET_NAME_KEY,
                 UPDATE_LAST_RESULT_KEY, UPDATE_CHANGELOG_KEY,
                 UPDATE_CHANGELOG_FOR_FP_KEY, UPDATE_CHANGELOG_SHOWN_FP_KEY
             )
@@ -595,7 +630,9 @@ class UpdateManager private constructor(
                 )
             )
             Diagnostics.log(
-                "info", "auto-update installed: Toolbox v${currentVersion()}"
+                "info",
+                "auto-update installed (landed): Toolbox v${currentVersion()} " +
+                    "fp=${shortFingerprint(pending)}"
             )
         }
         // Dismissible after-update note: shown once for the build
@@ -623,7 +660,12 @@ class UpdateManager private constructor(
                 dismissedVersion = snap[UPDATE_DISMISSED_KEY]?.ifEmpty { null },
                 lastCheckAtMs = snap[UPDATE_LAST_CHECK_KEY]?.toLongOrNull() ?: 0L,
                 lastCheckResult = snap[UPDATE_LAST_RESULT_KEY]?.ifEmpty { null },
-                changelogNote = changelogNote
+                changelogNote = changelogNote,
+                apkAssetName = snap[UPDATE_APK_ASSET_NAME_KEY]?.ifEmpty { null },
+                deltaManifestUrl = snap[UPDATE_DELTA_MANIFEST_URL_KEY]?.ifEmpty { null },
+                deltaAssetUrls = parseDeltaAssetUrls(
+                    snap[UPDATE_DELTA_ASSET_URLS_KEY]
+                )
             )
         }
         hydrated = true
@@ -1207,7 +1249,12 @@ class UpdateManager private constructor(
                 UPDATE_HTML_URL_KEY to (rel.htmlUrl ?: ""),
                 UPDATE_RELEASE_URL_KEY to (rel.releasePageUrl ?: ""),
                 UPDATE_LATEST_FINGERPRINT_KEY to (rel.apkFingerprint ?: ""),
-                UPDATE_LATEST_DIGEST_KEY to (rel.apkDigest ?: "")
+                UPDATE_LATEST_DIGEST_KEY to (rel.apkDigest ?: ""),
+                UPDATE_APK_ASSET_NAME_KEY to (rel.apkAssetName ?: ""),
+                UPDATE_DELTA_MANIFEST_URL_KEY to (rel.deltaManifestUrl ?: ""),
+                UPDATE_DELTA_ASSET_URLS_KEY to JSONObject(
+                    rel.deltaAssetUrls
+                ).toString()
             )
             if (rel.apkFingerprint != null) {
                 bookkeeping[UPDATE_CHANGELOG_KEY] = rel.changelog
@@ -1256,6 +1303,9 @@ class UpdateManager private constructor(
                     releasePageUrl = rel.releasePageUrl,
                     apkFingerprint = rel.apkFingerprint,
                     apkDigest = rel.apkDigest,
+                    apkAssetName = rel.apkAssetName,
+                    deltaManifestUrl = rel.deltaManifestUrl,
+                    deltaAssetUrls = rel.deltaAssetUrls,
                     installedFingerprint = installed,
                     error = null
                 )
@@ -1325,6 +1375,191 @@ class UpdateManager private constructor(
      * generic "Download failed". (The check worked all along because
      * [autoCheck]/[checkNow] launch on this manager's own IO scope.)
      */
+    /**
+     * Delta path (patched 2026-12-31): if this release carries a
+     * delta-manifest.json and an APK already on the device (the
+     * installed copy, else the rollback stash) hashes to one of
+     * its `from_sha256` entries, download the bsdiff delta,
+     * reconstruct the new APK into [out], and verify it against
+     * the release digest. Returns the verified SHA-256, or null
+     * with the reason logged — the caller then does the normal
+     * full download. Never throws.
+     */
+    private fun tryDeltaDownload(dir: File, out: File): String? {
+        val startedAt = System.currentTimeMillis()
+        val st = _state.value
+        val manifestUrl = st.deltaManifestUrl
+        val assetName = st.apkAssetName
+        val version = st.latestVersion
+        val digest = st.apkDigest
+        if (manifestUrl.isNullOrEmpty() || assetName.isNullOrEmpty() ||
+            version.isNullOrEmpty() || digest.isNullOrEmpty()
+        ) {
+            Diagnostics.log(
+                "info",
+                "delta update: not offered (manifest=${manifestUrl != null} " +
+                    "asset=$assetName); full download"
+            )
+            return null
+        }
+        val deltaFile = File(dir, "update.bsdiff.part")
+        val rebuilt = File(dir, "Toolbox-update.rebuilt.apk")
+        try {
+            val manifestJson = httpGetCapped(manifestUrl, 1024 * 1024)
+            val manifest = parseDeltaManifest(manifestJson)
+            val bases = listOf(
+                "installed" to File(appContext.applicationInfo.sourceDir),
+                "rollback-stash" to File(
+                    File(appContext.filesDir, "updates"), "previous.apk"
+                )
+            )
+            var chosen: Triple<DeltaEntry, File, String>? = null
+            var lastReason = "no-base"
+            for ((label, base) in bases) {
+                if (!base.isFile) continue
+                val hashStarted = System.currentTimeMillis()
+                val baseSha = deltaSha256Hex(base)
+                Diagnostics.log(
+                    "info",
+                    "delta update: $label base ${base.length()} bytes " +
+                        "sha=${baseSha.take(12)}… hashed in " +
+                        "${System.currentTimeMillis() - hashStarted}ms"
+                )
+                val (entry, reason) = selectDelta(
+                    manifest, "toolbox", version, assetName,
+                    digest, baseSha, base.length()
+                )
+                lastReason = reason
+                if (entry != null) {
+                    chosen = Triple(entry, base, label)
+                    break
+                }
+            }
+            val (entry, base, label) = chosen ?: run {
+                Diagnostics.log(
+                    "info",
+                    "delta update: no usable delta ($lastReason); full download"
+                )
+                return null
+            }
+            val deltaUrl = st.deltaAssetUrls[entry.deltaAsset] ?: run {
+                Diagnostics.log(
+                    "warn",
+                    "delta update: ${entry.deltaAsset} not in release " +
+                        "assets; full download"
+                )
+                return null
+            }
+            Diagnostics.log(
+                "info",
+                "delta update: downloading ${entry.deltaSize} bytes " +
+                    "instead of ${diagFingerprintSize(st.apkFingerprint)} " +
+                    "(base=$label)"
+            )
+            downloadToFile(deltaUrl, deltaFile, entry.deltaSize)
+            if (deltaFile.length() != entry.deltaSize ||
+                deltaSha256Hex(deltaFile) != entry.deltaSha256
+            ) {
+                Diagnostics.log(
+                    "warn",
+                    "delta update: delta file failed size/hash check; " +
+                        "full download"
+                )
+                return null
+            }
+            applyBsdiffPatch(base, deltaFile, rebuilt)
+            val rebuiltSha = deltaSha256Hex(rebuilt)
+            if (!digestMatches(digest, rebuiltSha)) {
+                Diagnostics.log(
+                    "warn",
+                    "delta update: reconstructed APK hash mismatch " +
+                        "(got ${rebuiltSha.take(12)}…); full download"
+                )
+                return null
+            }
+            if (out.exists()) out.delete()
+            if (!rebuilt.renameTo(out)) {
+                Diagnostics.log(
+                    "warn", "delta update: could not finalize APK; full download"
+                )
+                return null
+            }
+            Diagnostics.log(
+                "info",
+                "delta update: reconstructed and verified " +
+                    "${out.length()} bytes from a ${entry.deltaSize}-byte " +
+                    "delta in ${System.currentTimeMillis() - startedAt}ms"
+            )
+            return rebuiltSha
+        } catch (e: Exception) {
+            Diagnostics.log(
+                "warn",
+                "delta update: failed [${e.javaClass.simpleName}]: " +
+                    "${e.message}; full download"
+            )
+            return null
+        } finally {
+            deltaFile.delete()
+            rebuilt.delete()
+        }
+    }
+
+    /** GET with a hard size cap (the delta manifest is small). */
+    private fun httpGetCapped(url: String, maxBytes: Int): String {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 30_000
+        conn.setRequestProperty("User-Agent", "Toolbox-Android/${currentVersion()}")
+        try {
+            if (conn.responseCode != 200) {
+                throw IllegalStateException("HTTP ${conn.responseCode}")
+            }
+            val bytes = conn.inputStream.use { it.readBytes() }
+            if (bytes.size > maxBytes) {
+                throw IllegalStateException("response over $maxBytes bytes")
+            }
+            return String(bytes, Charsets.UTF_8)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** Downloads [url] to [dest], tracking percent against [total]. */
+    private fun downloadToFile(url: String, dest: File, total: Long) {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 60_000
+        conn.setRequestProperty("User-Agent", "Toolbox-Android/${currentVersion()}")
+        try {
+            if (conn.responseCode != 200) {
+                throw IllegalStateException("HTTP ${conn.responseCode}")
+            }
+            conn.inputStream.use { input ->
+                dest.outputStream().use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    var read = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        output.write(buf, 0, n)
+                        read += n
+                        if (total > 0) {
+                            _state.update {
+                                it.copy(
+                                    downloadPercent =
+                                        (read * 100 / total).toInt()
+                                            .coerceIn(0, 100)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     suspend fun downloadUpdate(): File? {
         // One download at a time: the automatic flow and a manual tap
         // must never write the same file concurrently.
@@ -1364,7 +1599,11 @@ class UpdateManager private constructor(
             try {
             val dir = File(appContext.cacheDir, "updates").apply { mkdirs() }
             val out = File(dir, "Toolbox-update.apk")
-            var downloadedSha = ""
+            // Delta first when offered and the on-device base
+            // matches; any failure logs its reason and falls
+            // through to the full download below.
+            var downloadedSha = tryDeltaDownload(dir, out) ?: ""
+            if (downloadedSha.isEmpty()) {
             val conn = URL(url).openConnection() as HttpURLConnection
             conn.connectTimeout = 15_000
             conn.readTimeout = 60_000
@@ -1393,6 +1632,7 @@ class UpdateManager private constructor(
                 downloadedSha = sha.digest().joinToString("") { "%02x".format(it) }
             } finally {
                 conn.disconnect()
+            }
             }
             if (!digestMatches(_state.value.apkDigest, downloadedSha)) {
                 val expectedDigest = _state.value.apkDigest

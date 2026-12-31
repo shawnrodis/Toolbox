@@ -110,6 +110,16 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            // BouncyCastle (riding in with PdfBox) ships 4.1 MB of
+            // post-quantum parameter files (Picnic/SIKE) as plain
+            // resources. Nothing in PDF Tools signs or verifies
+            // with those algorithms — PdfBox only needs BC for
+            // encrypted/signed PDF plumbing — and R8 already drops
+            // the PQC classes themselves, so the parameter files
+            // are dead weight (patched 2026-12-31, ~4.1 MB off
+            // every APK). The CMap/font resources under
+            // assets/com/tom_roush stay: CJK PDFs need them.
+            excludes += "org/bouncycastle/pqc/**"
         }
     }
 }
@@ -157,6 +167,10 @@ dependencies {
 
     // Phase 3 — EXIF orientation for Square Pic photo loading.
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+
+    // Delta updates: bzip2 streams inside BSDIFF40 patches.
+    // R8 shrinks this to the bzip2 classes actually used.
+    implementation("org.apache.commons:commons-compress:1.26.2")
 
     // Local unit tests only (never packaged): SkyFlight parser verification.
     testImplementation("junit:junit:4.13.2")

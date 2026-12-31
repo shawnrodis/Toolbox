@@ -40,7 +40,7 @@ Most tools can share results or export them as JPG or PDF.
 
 ## Updates
 
-Automatic by default in both editions: checks GitHub on opening and every few hours, downloads and verifies in the background, then installs or reloads — only fullscreen waits. Same-version patches count too. Manual buttons are in Settings → App updates. Settings → Diagnostics keeps a local log (on by default, never sent or synced) with Copy log / Send log. Latest is v1.3.22, patched 2026-12-30 for log health summary, pre-update disk/clock checks, and UI-stall logging. Full notes are on the [Releases page](https://github.com/shawnrodis/Toolbox/releases).
+Automatic by default in both editions: checks GitHub on opening and every few hours, downloads and verifies in the background, then installs or reloads — only fullscreen waits. Same-version patches count too. Manual buttons are in Settings → App updates. Settings → Diagnostics keeps a local log (on by default, never sent or synced) with Copy log / Send log. Latest is v1.3.22, patched 2026-12-31: updates now download a small delta against the copy already on the phone when one is offered (verified, with a full-download fallback), the APK drops about 4 MB of unused post-quantum parameter files, and crash reports flag missing-class/resource failures. Patched 2026-12-30 for log health summary, pre-update disk/clock checks, and UI-stall logging. Full notes are on the [Releases page](https://github.com/shawnrodis/Toolbox/releases).
 
 ## Your own API keys and sync
 
