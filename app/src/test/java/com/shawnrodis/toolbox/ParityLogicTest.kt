@@ -66,10 +66,13 @@ class ParityLogicTest {
 
     @Test
     fun resetKeyLists_matchSourceResetSettings() {
-        // Source resetSettings() primary list (31 keys; the web list
+        // Source resetSettings() primary list (33 keys; the web list
         // also clears toolbox_diagnostics_log, which is a file on
-        // Android) and sync list (5).
-        assertEquals(31, RESET_KEYS_PRIMARY.size)
+        // Android, and has no toolbox_currency_rates cache) and
+        // sync list (10).
+        assertEquals(33, RESET_KEYS_PRIMARY.size)
+        assertTrue(RESET_KEYS_PRIMARY.contains("toolbox_haptics"))
+        assertTrue(RESET_KEYS_PRIMARY.contains("toolbox_currency_rates"))
         assertTrue(RESET_KEYS_PRIMARY.contains("toolbox_diagnostics"))
         assertTrue(RESET_KEYS_PRIMARY.contains("toolbox_notes"))
         assertTrue(RESET_KEYS_PRIMARY.contains("toolbox_taskbar_pins"))
@@ -79,7 +82,10 @@ class ParityLogicTest {
         assertEquals(
             listOf(
                 "toolbox_sync_url", "toolbox_sync_token", "toolbox_sync_interval",
-                "toolbox_sync_meta", "toolbox_sync_pending"
+                "toolbox_sync_meta", "toolbox_sync_pending",
+                "toolbox_sync_provider", "toolbox_sync_fb_config",
+                "toolbox_sync_fb_email", "toolbox_sync_fb_refresh",
+                "toolbox_sync_fb_uid"
             ),
             RESET_KEYS_SYNC
         )

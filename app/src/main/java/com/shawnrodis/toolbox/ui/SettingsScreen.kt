@@ -1328,7 +1328,7 @@ private fun ResetEverythingCard(store: AppStore, palette: SettingsPalette) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Reset Everything", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.main)
                 Text(
-                    "Erases ALL saved data: theme, UI scale, tool order, PTO logs, tally items, tracked times, saved comparisons, Flight Tracker history, PDF scale, saved API keys, diagnostics log",
+                    "Erases ALL saved data: theme, UI scale, tool order, PTO logs, tally items, tracked times, saved comparisons, Flight Tracker history, PDF scale, saved API keys, haptics, diagnostics log",
                     fontSize = 10.sp, color = palette.subtle
                 )
             }
@@ -1348,14 +1348,14 @@ private fun ResetEverythingCard(store: AppStore, palette: SettingsPalette) {
             text = {
                 Text(
                     "This permanently erases ALL saved data:\n" +
-                        "• Theme, UI scale, desktop mode, tool order, home style, sound\n" +
+                        "• Theme, UI scale, desktop mode, tool order, home style, sound, haptics\n" +
                         "• PTO logs & settings, tally items, tracked times\n" +
                         "• Shopping list & saved price comparisons\n" +
                         "• Notes\n" +
                         "• Flight Tracker history\n" +
                         "• PDF preview scale\n" +
                         "• API key overrides\n" +
-                        "• Sync secret token\n" +
+                        "• Sync settings & sign-in\n" +
                         "• Diagnostics setting & log\n\n" +
                         "This cannot be undone."
                 )
@@ -1365,15 +1365,19 @@ private fun ResetEverythingCard(store: AppStore, palette: SettingsPalette) {
                     confirmOpen = false
                     resetting = true
                     scope.launch {
-                        // Best-effort push of the wipe first (4s cap)
-                        // through whichever provider is active — pushNow
-                        // is a no-op when sync is unconfigured.
-                        try {
-                            kotlinx.coroutines.withTimeoutOrNull(4000) { sync.pushNow() }
-                        } catch (e: Exception) { }
+                        // Clear first so the removals mark themselves
+                        // pending, then best-effort push of the wipe
+                        // (4s cap) through whichever provider is
+                        // active — pushNow is a no-op when sync is
+                        // unconfigured — and only then drop the sync
+                        // credentials the push needed. Same order as
+                        // the web resetSettings().
                         store.clearKeys(
                             com.shawnrodis.toolbox.data.RESET_KEYS_PRIMARY
                         )
+                        try {
+                            kotlinx.coroutines.withTimeoutOrNull(4000) { sync.pushNow() }
+                        } catch (e: Exception) { }
                         store.clearKeys(
                             com.shawnrodis.toolbox.data.RESET_KEYS_SYNC
                         )

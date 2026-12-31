@@ -2235,7 +2235,7 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
                             </div>
                             <div>
                                 <h3 class="font-bold text-xs text-slate-900 dark:text-white">Reset Everything</h3>
-                                <p class="text-[10px] text-slate-400">Erases ALL saved data: theme, UI scale, tool order, PTO logs, tally items, tracked times, saved comparisons, Flight Tracker history, PDF scale, saved API keys, diagnostics log</p>
+                                <p class="text-[10px] text-slate-400">Erases ALL saved data: theme, UI scale, tool order, PTO logs, tally items, tracked times, saved comparisons, Flight Tracker history, PDF scale, saved API keys, haptics, diagnostics log</p>
                             </div>
                         </div>
                         <button onclick="resetSettings()" class="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs transition active:scale-95 shadow-md">
@@ -4087,7 +4087,7 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
         }
 
         async function resetSettings() {
-            const ok = confirm('Reset Everything?\n\nThis permanently erases ALL saved data:\n• Theme, UI scale, desktop mode, tool order, home style, sound\n• PTO logs & settings, tally items, tracked times\n• Shopping list & saved price comparisons\n• Notes\n• Flight Tracker history\n• PDF preview scale\n• Saved API keys\n• Sync secret token\n• Diagnostics setting & log\n\nThis cannot be undone.');
+            const ok = confirm('Reset Everything?\n\nThis permanently erases ALL saved data:\n• Theme, UI scale, desktop mode, tool order, home style, sound, haptics\n• PTO logs & settings, tally items, tracked times\n• Shopping list & saved price comparisons\n• Notes\n• Flight Tracker history\n• PDF preview scale\n• Saved API keys\n• Sync settings & sign-in\n• Diagnostics setting & log\n\nThis cannot be undone.');
             if (!ok) return;
             if (typeof diagResetBuffer === 'function') diagResetBuffer();
             const wasSyncing = (typeof syncConfigured === 'function' && syncConfigured());
@@ -4100,7 +4100,7 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
              'toolbox_currency_state', 'toolbox_time_state', 'toolbox_uc_state', 'toolbox_sbm_state', 'toolbox_notes',
              'toolbox_split_state', 'toolbox_tip_state', 'toolbox_aviationstack_key',
              'toolbox_gemini_key_1', 'toolbox_gemini_key_2',
-             'toolbox_diagnostics', 'toolbox_diagnostics_log'
+             'toolbox_diagnostics', 'toolbox_diagnostics_log', 'toolbox_haptics'
             ].forEach(k => localStorage.removeItem(k));
             // If sync was on, propagate the wipe to the server (best effort, 4s cap)
             // so other devices don't resurrect the data on their next pull.
@@ -4110,7 +4110,12 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
             }
             // Now drop all sync state too: credentials, interval and bookkeeping.
             ['toolbox_sync_url', 'toolbox_sync_token', 'toolbox_sync_interval',
-             'toolbox_sync_meta', 'toolbox_sync_pending'
+             'toolbox_sync_meta', 'toolbox_sync_pending',
+             // Firebase provider choice + sign-in go too, so no session
+             // survives Reset Everything (still never synced themselves).
+             'toolbox_sync_provider', 'toolbox_sync_fb_config',
+             'toolbox_sync_fb_email', 'toolbox_sync_fb_refresh',
+             'toolbox_sync_fb_uid'
             ].forEach(k => localStorage.removeItem(k));
             location.reload();
         }
@@ -4127,7 +4132,7 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
             'toolbox_currency_state', 'toolbox_time_state', 'toolbox_sbm_state',
             'toolbox_split_state', 'toolbox_tip_state', 'toolbox_aviationstack_key',
             'toolbox_gemini_key_1', 'toolbox_gemini_key_2', 'toolbox_custom_accent', 'toolbox_notes',
-            'toolbox_diagnostics'];
+            'toolbox_diagnostics', 'toolbox_haptics'];
         const SYNC_URL_KEY = 'toolbox_sync_url';
         const SYNC_TOKEN_KEY = 'toolbox_sync_token';
         // Sync server URL: entered by the user in Settings and kept in
@@ -4397,8 +4402,9 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
         // State: {databaseURL}/users/{uid}/state.json. Auth: Firebase
         // Authentication email/password via the Identity Toolkit REST
         // endpoints. Config + refresh token + email are device-local
-        // (never synced, not cleared by Reset Everything); signing out
-        // clears the session. See FIREBASE_SYNC.md for project setup.
+        // (never synced; cleared by Reset Everything with the other
+        // sync credentials); signing out also clears the session.
+        // See FIREBASE_SYNC.md for project setup.
         const SYNC_PROVIDER_KEY = 'toolbox_sync_provider';
         const FB_CONFIG_KEY = 'toolbox_sync_fb_config';
         const FB_EMAIL_KEY = 'toolbox_sync_fb_email';
@@ -5732,8 +5738,8 @@ diagLog('info', 'startup: Toolbox web v' + diagVersion() +
             } catch (e) { return true; }
         }
         // v1.1.0: haptic feedback — on unless toolbox_haptics is 'off'
-        // (absent = on), mirroring toolboxSoundOn(). Device-local:
-        // never synced, not cleared by Reset Everything.
+        // (absent = on), mirroring toolboxSoundOn(). Synced and
+        // cleared by Reset Everything like other settings.
         function toolboxHapticsOn() {
             try { return localStorage.getItem('toolbox_haptics') !== 'off'; }
             catch (e) { return true; }

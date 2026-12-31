@@ -42,8 +42,8 @@ data class AppSettings(
     // Source: toolboxSoundOn() — sound is on unless explicitly turned off.
     val sound: Boolean = true,
     // v1.1.0: toolbox_haptics — haptic feedback is ON unless explicitly
-    // turned off ("off"), mirroring toolboxSoundOn(). Device-local:
-    // never synced, not part of Reset Everything's key lists.
+    // turned off ("off"), mirroring toolboxSoundOn(). Synced and
+    // cleared by Reset Everything like other settings (v1.3.22 patch).
     val haptics: Boolean = true,
     // API keys: USER-ENTERED ONLY, stored on-device. Never hardcoded.
     val aviationstackKey: String = "",
@@ -75,7 +75,11 @@ val RESET_KEYS_PRIMARY: List<String> = listOf(
     "pdf_suite_preview_scale", "toolbox_currency_state", "toolbox_time_state",
     "toolbox_uc_state", "toolbox_sbm_state", "toolbox_notes",
     "toolbox_split_state", "toolbox_tip_state", "toolbox_aviationstack_key",
-    "toolbox_gemini_key_1", "toolbox_gemini_key_2", "toolbox_diagnostics"
+    "toolbox_gemini_key_1", "toolbox_gemini_key_2", "toolbox_diagnostics",
+    "toolbox_haptics",
+    // Cached exchange rates (Android-only derived cache; reset-only,
+    // never synced — toolbox_currency_state above is the user state).
+    "toolbox_currency_rates"
     // The diagnostics log itself is an internal file on Android
     // (localStorage key toolbox_diagnostics_log on the web); Reset
     // Everything deletes it via Diagnostics.clearAndSuspend().
@@ -84,7 +88,13 @@ val RESET_KEYS_PRIMARY: List<String> = listOf(
 /** Source resetSettings(): sync state cleared after the wipe is pushed. */
 val RESET_KEYS_SYNC: List<String> = listOf(
     "toolbox_sync_url", "toolbox_sync_token", "toolbox_sync_interval",
-    "toolbox_sync_meta", "toolbox_sync_pending"
+    "toolbox_sync_meta", "toolbox_sync_pending",
+    // Firebase provider choice + sign-in, cleared with the server
+    // credentials above so Reset Everything leaves no session behind
+    // (v1.3.22 patch; these are still never synced themselves).
+    "toolbox_sync_provider", "toolbox_sync_fb_config",
+    "toolbox_sync_fb_email", "toolbox_sync_fb_refresh",
+    "toolbox_sync_fb_uid"
 )
 
 /**
@@ -411,7 +421,7 @@ class AppStore(private val context: Context) {
     /** v1.1.0: persist the haptics toggle as "on"/"off" (web parity). */
     suspend fun setHaptics(value: Boolean) {
         writeImmediate(
-            "toolbox_haptics", if (value) "on" else "off", notify = false
+            "toolbox_haptics", if (value) "on" else "off", notify = true
         )
     }
 

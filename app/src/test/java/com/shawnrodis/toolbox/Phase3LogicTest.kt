@@ -32,7 +32,8 @@ class Phase3LogicTest {
 
     @Test
     fun syncKeys_matchSourceList() {
-        assertEquals(27, SYNC_KEYS.size)
+        assertEquals(28, SYNC_KEYS.size)
+        assertTrue(SYNC_KEYS.contains("toolbox_haptics"))
         assertTrue(SYNC_KEYS.contains("toolbox_notes"))
         assertTrue(SYNC_KEYS.contains("pdf_suite_preview_scale"))
         assertTrue(SYNC_KEYS.contains("skytrack_mobile_state"))

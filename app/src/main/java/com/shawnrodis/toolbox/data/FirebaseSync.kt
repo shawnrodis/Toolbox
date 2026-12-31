@@ -6,7 +6,7 @@ import org.json.JSONObject
  * Toolbox Firebase Sync — pure logic for the v1.1.0 Firebase provider.
  *
  * The Firebase provider is a SECOND transport for the exact same sync
- * protocol as SyncLogic.kt: same 26 SYNC_KEYS, same state-map shape
+ * protocol as SyncLogic.kt: same 28 SYNC_KEYS, same state-map shape
  * ({key: {"value": ..., "updated_at": ...}}), same tombstone deletions,
  * same merge engine (computePull / assemblePush in SyncLogic.kt). Only
  * the wire differs:
@@ -17,7 +17,8 @@ import org.json.JSONObject
  *    Toolkit REST endpoints. The long-lived refresh token + account
  *    email are device-local settings (toolbox_sync_fb_*), in the same
  *    spirit as toolbox_sync_url / toolbox_sync_token: NEVER synced and
- *    NOT part of Reset Everything's key lists. Signing out clears them.
+ *    cleared by Reset Everything with the other sync credentials
+ *    (v1.3.22 patch). Signing out also clears them.
  *  - The pasted Firebase web config's apiKey is a project identifier,
  *    not a secret (security comes from the account sign-in + the
  *    database rules in FIREBASE_SYNC.md).

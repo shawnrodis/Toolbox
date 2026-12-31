@@ -207,5 +207,8 @@ class DiagnosticsTest {
         assertTrue(SYNC_KEYS.contains(DIAGNOSTICS_KEY))
         assertTrue(RESET_KEYS_PRIMARY.contains(DIAGNOSTICS_KEY))
         assertFalse(SYNC_KEYS.contains("toolbox_diagnostics_log"))
+        // Haptics toggle: same three-list hygiene as diagnostics.
+        assertTrue(SYNC_KEYS.contains("toolbox_haptics"))
+        assertTrue(RESET_KEYS_PRIMARY.contains("toolbox_haptics"))
     }
 }

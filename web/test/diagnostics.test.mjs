@@ -206,6 +206,11 @@ function makeDevice(seed = {}) {
     check('toggle in reset key-clear list', reset.includes("'toolbox_diagnostics'"));
     check('log in reset key-clear list', reset.includes("'toolbox_diagnostics_log'"));
     check('reset dialog mentions diagnostics', reset.includes('Diagnostics setting & log'));
+    check('toolbox_haptics in SYNC_KEYS', syncKeys.includes("'toolbox_haptics'"));
+    check('haptics in reset key-clear list', reset.includes("'toolbox_haptics'"));
+    check('reset dialog mentions haptics', reset.includes('sound, haptics'));
+    check('firebase sign-in in reset key-clear list',
+        reset.includes("'toolbox_sync_fb_refresh'") && reset.includes("'toolbox_sync_provider'"));
     check('Settings card has Copy log button', html.includes('onclick="diagCopy()"'));
     check('Settings card has logging toggle', html.includes('id="settings-diag-toggle"'));
 }
