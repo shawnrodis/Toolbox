@@ -63,7 +63,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-jdk17-temurin-gradle8.7-${{ hashFiles('**/*.gradle.kts', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}
       - name: Log cache result
         run: |
-          echo "cache: cold=$COLD_BUILD hit=${{ steps.gradle-cache.outputs.cache-hit }}"
+          echo "cache: cold=$COLD_BUILD result=${{ steps.gradle-cache.outputs.cache-hit == 'true' && 'hit' || 'miss' }}"
           echo "cache key: ${{ runner.os }}-${{ runner.arch }}-jdk17-temurin-gradle8.7-${{ hashFiles('**/*.gradle.kts', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}"
           echo "BUILD_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Decode signing keystore
