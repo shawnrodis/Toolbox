@@ -17,7 +17,7 @@ I built this because I was tired of hunting through separate apps and websites f
 
 **Latest release: [v1.3.22](https://github.com/shawnrodis/Toolbox/releases/tag/v1.3.22)** (automatic updates by default in both editions — check on opening and every few hours while open, background download and checksum verification, then install/apply with no button press; manual update buttons remain). Older notes are on the [Releases page](https://github.com/shawnrodis/Toolbox/releases).
 
-- **Android:** download `Toolbox_v1.3.22.apk` from the release, open it, and allow installs from your browser or file manager if Android asks. Needs Android 8.0 or newer. Most phones are arm64 — `Toolbox_v1.3.22_arm64-v8a.apk` is the smaller download (about 42 MB instead of 62 MB); the plain `.apk` works on everything, and existing installs update through it normally before switching to the smaller build on arm64.
+- **Android:** download `Toolbox_v1.3.22.apk` from the release, open it, and allow installs from your browser or file manager if Android asks. Needs Android 8.0 or newer. Most phones are arm64 — `Toolbox_v1.3.22_arm64-v8a.apk` is the smaller download (about 38 MB instead of 58 MB); the plain `.apk` works on everything, and existing installs update through it normally before switching to the smaller build on arm64.
 - **Web:** download [Toolbox_v1.3.22.html](https://github.com/shawnrodis/Toolbox/releases/download/v1.3.22/Toolbox_v1.3.22.html) and open it in any modern browser, or just use it at [shawnrodis.github.io/Toolbox](https://shawnrodis.github.io/Toolbox/). No install, no build step. The same file lives in this repo at `web/Toolbox.html`.
 
 Both editions share one version number, so the APK and HTML with the same version are the same Toolbox.
